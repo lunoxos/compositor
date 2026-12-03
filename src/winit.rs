@@ -12,11 +12,11 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
-use crate::Smallvil;
+use crate::Lucompositor;
 
 pub fn init_winit(
-    event_loop: &mut EventLoop<Smallvil>,
-    state: &mut Smallvil,
+    event_loop: &mut EventLoop<Lucompositor>,
+    state: &mut Lucompositor,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (mut backend, winit) = winit::init()?;
 
@@ -26,7 +26,7 @@ pub fn init_winit(
     };
 
     let output = Output::new(
-        "winit".to_string(),
+        "lucompositor-winit".to_string(),
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
@@ -35,7 +35,7 @@ pub fn init_winit(
             serial_number: "Unknown".into(),
         },
     );
-    let _global = output.create_global::<Smallvil>(&state.display_handle);
+    let _global = output.create_global::<Lucompositor>(&state.display_handle);
     output.change_current_state(Some(mode), Some(Transform::Flipped180), None, Some((0, 0).into()));
     output.set_preferred(mode);
 
@@ -77,7 +77,7 @@ pub fn init_winit(
                         [&state.space],
                         &[],
                         &mut damage_tracker,
-                        [0.1, 0.1, 0.1, 1.0],
+                        [0.05, 0.15, 0.10, 1.0],
                     )
                     .unwrap();
                 }

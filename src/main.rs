@@ -4,33 +4,34 @@ mod handlers;
 
 mod grabs;
 mod input;
+mod spawn;
 mod state;
 mod winit;
 
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
-pub use state::Smallvil;
+pub use state::Lucompositor;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     init_logging();
 
-    let mut event_loop: EventLoop<Smallvil> = EventLoop::try_new()?;
+    let mut event_loop: EventLoop<Lucompositor> = EventLoop::try_new()?;
 
-    let display: Display<Smallvil> = Display::new()?;
+    let display: Display<Lucompositor> = Display::new()?;
 
-    let mut state = Smallvil::new(&mut event_loop, display);
+    let mut state = Lucompositor::new(&mut event_loop, display);
 
     // Open a Wayland/X11 window for our nested compositor
     crate::winit::init_winit(&mut event_loop, &mut state)?;
 
-    // Set WAYLAND_DISPLAY to our socket name, so child processes connect to Smallvil rather
+    // Set WAYLAND_DISPLAY to our socket name, so child processes connect to Lucompositor rather
     // than the host compositor
     unsafe { std::env::set_var("WAYLAND_DISPLAY", &state.socket_name) };
 
-    // Spawn a test client, that will run under Smallvil
+    // Spawn a test client, that will run under Lucompositor
     spawn_client();
 
     event_loop.run(None, &mut state, move |_| {
-        // Smallvil is running
+        // Lucompositor is running
     })?;
 
     Ok(())
@@ -54,7 +55,7 @@ fn spawn_client() {
             std::process::Command::new(command).spawn().ok();
         }
         _ => {
-            std::process::Command::new("weston-terminal").spawn().ok();
+            spawn::spawn_terminal();
         }
     }
 }

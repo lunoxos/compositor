@@ -1,4 +1,4 @@
-use crate::{Smallvil, grabs::resize_grab, state::ClientState};
+use crate::{Lucompositor, grabs::resize_grab, state::ClientState};
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     reexports::wayland_server::{
@@ -16,7 +16,7 @@ use smithay::{
 
 use super::xdg_shell;
 
-impl CompositorHandler for Smallvil {
+impl CompositorHandler for Lucompositor {
     fn compositor_state(&mut self) -> &mut CompositorState {
         &mut self.compositor_state
     }
@@ -46,11 +46,11 @@ impl CompositorHandler for Smallvil {
     }
 }
 
-impl BufferHandler for Smallvil {
+impl BufferHandler for Lucompositor {
     fn buffer_destroyed(&mut self, _buffer: &wl_buffer::WlBuffer) {}
 }
 
-impl ShmHandler for Smallvil {
+impl ShmHandler for Lucompositor {
     fn shm_state(&self) -> &ShmState {
         &self.shm_state
     }

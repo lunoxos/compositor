@@ -1,7 +1,7 @@
 mod compositor;
 mod xdg_shell;
 
-use crate::Smallvil;
+use crate::Lucompositor;
 
 //
 // Wl Seat
@@ -20,12 +20,12 @@ use smithay::wayland::selection::data_device::{
     DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
 };
 
-impl SeatHandler for Smallvil {
+impl SeatHandler for Lucompositor {
     type KeyboardFocus = WlSurface;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
 
-    fn seat_state(&mut self) -> &mut SeatState<Smallvil> {
+    fn seat_state(&mut self) -> &mut SeatState<Lucompositor> {
         &mut self.seat_state
     }
 
@@ -38,24 +38,24 @@ impl SeatHandler for Smallvil {
     }
 }
 
-impl PointerConstraintsHandler for Smallvil {}
+impl PointerConstraintsHandler for Lucompositor {}
 
 //
 // Wl Data Device
 //
 
-impl SelectionHandler for Smallvil {
+impl SelectionHandler for Lucompositor {
     type SelectionUserData = ();
 }
 
-impl DataDeviceHandler for Smallvil {
+impl DataDeviceHandler for Lucompositor {
     fn data_device_state(&mut self) -> &mut DataDeviceState {
         &mut self.data_device_state
     }
 }
 
-impl DndGrabHandler for Smallvil {}
-impl WaylandDndGrabHandler for Smallvil {
+impl DndGrabHandler for Lucompositor {}
+impl WaylandDndGrabHandler for Lucompositor {
     fn dnd_requested<S: Source>(
         &mut self,
         source: S,
@@ -74,7 +74,7 @@ impl WaylandDndGrabHandler for Smallvil {
                 ptr.set_grab(self, grab, serial, Focus::Keep);
             }
             GrabType::Touch => {
-                // smallvil lacks touch handling
+                // lucompositor lacks touch handling
                 source.cancel();
             }
         }
@@ -85,6 +85,6 @@ impl WaylandDndGrabHandler for Smallvil {
 // Wl Output & Xdg Output
 //
 
-impl OutputHandler for Smallvil {}
+impl OutputHandler for Lucompositor {}
 
-smithay::delegate_dispatch2!(Smallvil);
+smithay::delegate_dispatch2!(Lucompositor);

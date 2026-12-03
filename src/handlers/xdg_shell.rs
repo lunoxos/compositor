@@ -22,11 +22,11 @@ use smithay::{
 };
 
 use crate::{
-    Smallvil,
+    Lucompositor,
     grabs::{MoveSurfaceGrab, ResizeSurfaceGrab},
 };
 
-impl XdgShellHandler for Smallvil {
+impl XdgShellHandler for Lucompositor {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg_shell_state
     }
@@ -123,10 +123,10 @@ impl XdgShellHandler for Smallvil {
 }
 
 fn check_grab(
-    seat: &Seat<Smallvil>,
+    seat: &Seat<Lucompositor>,
     surface: &WlSurface,
     serial: Serial,
-) -> Option<PointerGrabStartData<Smallvil>> {
+) -> Option<PointerGrabStartData<Lucompositor>> {
     let pointer = seat.get_pointer()?;
 
     // Check that this surface has a click grab.
@@ -184,7 +184,7 @@ pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: 
     }
 }
 
-impl Smallvil {
+impl Lucompositor {
     fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
             return;

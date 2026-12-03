@@ -1,32 +1,52 @@
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
     },
     input::{
-        keyboard::FilterResult,
+        keyboard::{FilterResult, Keysym},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::SERIAL_COUNTER,
 };
 
-use crate::state::Smallvil;
+use crate::state::Lucompositor;
 
-impl Smallvil {
+impl Lucompositor {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
             InputEvent::Keyboard { event, .. } => {
                 let serial = SERIAL_COUNTER.next_serial();
                 let time = Event::time(&event);
+                let keycode = event.key_code();
+                let key_state = event.state();
 
                 self.seat.get_keyboard().unwrap().input::<(), _>(
                     self,
-                    event.key_code(),
-                    event.state(),
+                    keycode,
+                    key_state,
                     serial,
                     time,
-                    |_, _, _| FilterResult::Forward,
+                    |state, modifiers, key| {
+                        if state.shortcut_keys.contains(&keycode) {
+                            if key_state == KeyState::Released {
+                                state.shortcut_keys.remove(&keycode);
+                            }
+                            return FilterResult::Intercept(());
+                        }
+
+                        if key_state == KeyState::Pressed
+                            && modifiers.logo
+                            && key.modified_sym() == Keysym::Return
+                        {
+                            state.shortcut_keys.insert(keycode);
+                            crate::spawn::spawn_terminal();
+                            return FilterResult::Intercept(());
+                        }
+
+                        FilterResult::Forward
+                    },
                 );
             }
             InputEvent::PointerMotion { .. } => {}
