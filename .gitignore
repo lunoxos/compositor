@@ -1,0 +1,25 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Cargo
+Cargo.lock
+# Note: for a binary/compositor project, you generally *do* want to commit Cargo.lock.
+# If you decide to commit it, remove the line above. For an application (not a library),
+# committing Cargo.lock is recommended so builds are reproducible.
+
+# Debug/editor files
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+# If you use VSCode with Rust Analyzer, you may want to keep .vscode/ partially;
+# but for now ignoring the whole directory is fine.
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Fedora/VM test artifacts you may generate locally
+*.log
