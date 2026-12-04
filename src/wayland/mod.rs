@@ -45,6 +45,9 @@ impl SeatHandler for Lucompositor {
         _seat: &Seat<Self>,
         image: smithay::input::pointer::CursorImageStatus,
     ) {
+        if self.cursor_status != image {
+            tracing::debug!(?image, "cursor image updated");
+        }
         self.cursor_status = image;
     }
 

@@ -343,26 +343,11 @@ fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) -> RepaintOu
         .as_ref()
         .map_or_else(|| vec![&state.space], |space| vec![space]);
     let clear_color = frame_clear_color(fullscreen_space.is_some(), runtime.fallback_color);
-    let mut elements = match space_render_elements::<_, Window, _>(
-        &mut runtime.renderer,
-        render_spaces,
-        &runtime.output,
-        1.0,
-    ) {
-        Ok(elements) => elements
-            .into_iter()
-            .map(TtyRenderElement::from)
-            .collect::<Vec<_>>(),
-        Err(error) => {
-            tracing::warn!(?error, "failed to collect output render elements");
-            return RepaintOutcome::Failed;
-        }
-    };
-
     let Some(output_geometry) = state.space.output_geometry(&runtime.output) else {
         tracing::warn!("DRM output is not mapped in the compositor space");
         return RepaintOutcome::Failed;
     };
+    let mut elements = Vec::new();
     if let Some(pointer) = state.seat.get_pointer() {
         match render_cursor_elements(
             &mut runtime.renderer,
@@ -375,6 +360,19 @@ fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) -> RepaintOu
             Err(error) => tracing::warn!(?error, "failed to render cursor"),
         }
     }
+
+    match space_render_elements::<_, Window, _>(
+        &mut runtime.renderer,
+        render_spaces,
+        &runtime.output,
+        1.0,
+    ) {
+        Ok(space_elements) => elements.extend(space_elements.into_iter().map(TtyRenderElement::from)),
+        Err(error) => {
+            tracing::warn!(?error, "failed to collect output render elements");
+            return RepaintOutcome::Failed;
+        }
+    };
 
     match runtime.drm_output.render_frame(
         &mut runtime.renderer,
