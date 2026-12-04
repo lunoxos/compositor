@@ -34,4 +34,5 @@ impl CompositorSettings {
     pub fn unmaximize_on_drag(&self) -> bool {
         self.settings.boolean("unmaximize-on-drag")
     }
+
 }

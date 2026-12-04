@@ -11,6 +11,7 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::calloop::EventLoop,
     utils::{Rectangle, Transform},
+    desktop::layer_map_for_output,
 };
 
 use crate::Lucompositor;
@@ -56,6 +57,11 @@ pub fn init_winit(
                     None,
                     None,
                 );
+                let mut layer_map = layer_map_for_output(&output);
+                layer_map.arrange();
+                for layer in layer_map.layers() {
+                    layer.layer_surface().send_configure();
+                }
             }
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => {
