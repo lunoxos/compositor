@@ -1,6 +1,8 @@
 // src/state.rs
 use std::{collections::HashSet, ffi::OsString, sync::Arc};
 
+use smithay::wayland::shell::wlr_layer::WlrLayerShellState;
+
 use smithay::{
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
     input::{Seat, SeatState},
@@ -35,6 +37,7 @@ pub struct Lucompositor {
     // Smithay State
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    pub layer_shell_state: WlrLayerShellState,
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Lucompositor>,
@@ -60,6 +63,7 @@ impl Lucompositor {
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let popups = PopupManager::default();
+        let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
 
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
 
@@ -106,6 +110,7 @@ impl Lucompositor {
             seat_state,
             data_device_state,
             popups,
+            layer_shell_state,
             seat,
             shortcut_keys: HashSet::new(),
         }

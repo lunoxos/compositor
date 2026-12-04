@@ -1,5 +1,6 @@
 // src/handlers/mod.rs
 mod compositor;
+mod layer_shell;
 mod xdg_shell;
 
 use crate::Lucompositor;
