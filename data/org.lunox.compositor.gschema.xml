@@ -13,5 +13,25 @@
       <default>'#000000'</default>
       <summary>Output color shown where no surface is drawn</summary>
     </key>
+    <key name="output-width" type="u">
+      <default>0</default>
+      <range min="0" max="16384"/>
+      <summary>Output width in pixels; 0 uses the preferred mode</summary>
+    </key>
+    <key name="output-height" type="u">
+      <default>0</default>
+      <range min="0" max="16384"/>
+      <summary>Output height in pixels; 0 uses the preferred mode</summary>
+    </key>
+    <key name="output-refresh-rate" type="u">
+      <default>0</default>
+      <range min="0" max="1000"/>
+      <summary>Output refresh rate in Hz; 0 uses the preferred mode</summary>
+    </key>
+    <key name="output-scale" type="d">
+      <default>1.0</default>
+      <range min="0.5" max="4.0"/>
+      <summary>Output scale factor</summary>
+    </key>
   </schema>
 </schemalist>

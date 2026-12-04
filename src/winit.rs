@@ -4,11 +4,12 @@ use std::time::Duration;
 use smithay::{
     backend::{
         renderer::{
-            damage::OutputDamageTracker, element::surface::WaylandSurfaceRenderElement, gles::GlesRenderer,
+            damage::OutputDamageTracker,
+            gles::GlesRenderer,
         },
         winit::{self, WinitEvent},
     },
-    output::{Mode, Output, PhysicalProperties, Subpixel},
+    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::calloop::EventLoop,
     utils::Transform,
     desktop::layer_map_for_output,
@@ -38,7 +39,13 @@ pub fn init_winit(
         },
     );
     let _global = output.create_global::<Lucompositor>(&state.display_handle);
-    output.change_current_state(Some(mode), Some(Transform::Flipped180), None, Some((0, 0).into()));
+    let output_scale = state.settings.output_scale();
+    output.change_current_state(
+        Some(mode),
+        Some(Transform::Flipped180),
+        Some(Scale::Fractional(output_scale)),
+        Some((0, 0).into()),
+    );
     output.set_preferred(mode);
 
     state.space.map_output(&output, (0, 0));
@@ -87,11 +94,29 @@ pub fn init_winit(
             }
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => {
+                let pointer_location = state.seat.get_pointer().unwrap().current_location();
+                let Some(output_geometry) = state.space.output_geometry(&output) else {
+                    tracing::warn!("Winit output is not mapped in the compositor space");
+                    return;
+                };
                 let damage = {
                     let (renderer, mut framebuffer) = backend.bind().unwrap();
+                    let cursor_elements = match crate::cursor::render_cursor_elements(
+                        renderer,
+                        &state.cursor_status,
+                        pointer_location - output_geometry.loc.to_f64(),
+                        output_scale,
+                        &state.cursor_buffer,
+                    ) {
+                        Ok(elements) => elements,
+                        Err(error) => {
+                            tracing::warn!(?error, "failed to render cursor");
+                            Vec::new()
+                        }
+                    };
                     let result = smithay::desktop::space::render_output::<
                         _,
-                        WaylandSurfaceRenderElement<GlesRenderer>,
+                        crate::cursor::CursorRenderElement<GlesRenderer>,
                         _,
                         _,
                     >(
@@ -101,7 +126,7 @@ pub fn init_winit(
                         1.0,
                         0,
                         [&state.space],
-                        &[],
+                        &cursor_elements,
                         &mut damage_tracker,
                         fallback_color,
                     )

@@ -7,6 +7,25 @@ pub struct CompositorSettings {
     settings: Settings,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OutputModeSettings {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_rate: u32,
+}
+
+impl OutputModeSettings {
+    pub fn uses_preferred_mode(self) -> bool {
+        self.width == 0 && self.height == 0 && self.refresh_rate == 0
+    }
+
+    pub fn matches_mode(self, width: u32, height: u32, refresh_rate: u32) -> bool {
+        (self.width == 0 || self.width == width)
+            && (self.height == 0 || self.height == height)
+            && (self.refresh_rate == 0 || self.refresh_rate == refresh_rate)
+    }
+}
+
 impl CompositorSettings {
     pub fn new() -> Result<Self, Box<dyn Error>> {
         let parent = SettingsSchemaSource::default();
@@ -35,10 +54,21 @@ impl CompositorSettings {
         self.settings.boolean("unmaximize-on-drag")
     }
 
+    pub fn output_mode(&self) -> OutputModeSettings {
+        OutputModeSettings {
+            width: self.settings.uint("output-width"),
+            height: self.settings.uint("output-height"),
+            refresh_rate: self.settings.uint("output-refresh-rate"),
+        }
+    }
+
+    pub fn output_scale(&self) -> f64 {
+        self.settings.double("output-scale")
+    }
+
     pub fn fallback_color(&self) -> Result<[f32; 4], io::Error> {
         parse_hex_color(&self.settings.string("fallback-color"))
     }
-
 }
 
 fn parse_hex_color(value: &str) -> Result<[f32; 4], io::Error> {
@@ -69,7 +99,7 @@ fn parse_hex_color(value: &str) -> Result<[f32; 4], io::Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_hex_color;
+    use super::{OutputModeSettings, parse_hex_color};
 
     #[test]
     fn parses_fallback_color_as_normalized_rgb() {
@@ -84,5 +114,23 @@ mod tests {
         assert!(parse_hex_color("102AFF").is_err());
         assert!(parse_hex_color("#12GGFF").is_err());
         assert!(parse_hex_color("#11223344").is_err());
+    }
+
+    #[test]
+    fn output_mode_settings_match_only_configured_fields() {
+        let requested = OutputModeSettings {
+            width: 1920,
+            height: 1080,
+            refresh_rate: 0,
+        };
+
+        assert!(requested.matches_mode(1920, 1080, 60));
+        assert!(!requested.matches_mode(1280, 1080, 60));
+        assert!(OutputModeSettings {
+            width: 0,
+            height: 0,
+            refresh_rate: 0,
+        }
+        .uses_preferred_mode());
     }
 }

@@ -22,8 +22,11 @@ use smithay::{
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, primary_gpu},
     },
-    desktop::{Window, layer_map_for_output, space::space_render_elements},
-    output::{Mode as WlMode, Output, PhysicalProperties},
+    desktop::{
+        Window, layer_map_for_output,
+        space::{SpaceRenderElements, space_render_elements},
+    },
+    output::{Mode as WlMode, Output, PhysicalProperties, Scale},
     reexports::{
         calloop::{EventLoop, timer::{TimeoutAction, Timer}},
         drm::control::ModeTypeFlags,
@@ -34,6 +37,22 @@ use smithay::{
 };
 
 use crate::Lucompositor;
+
+smithay::backend::renderer::element::render_elements! {
+    TtyRenderElement<=GlesRenderer>;
+    Space=SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
+    Cursor=crate::cursor::CursorRenderElement<GlesRenderer>,
+}
+
+impl std::fmt::Debug for TtyRenderElement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Space(element) => f.debug_tuple("Space").field(element).finish(),
+            Self::Cursor(element) => f.debug_tuple("Cursor").field(element).finish(),
+            Self::_GenericCatcher(_) => unreachable!(),
+        }
+    }
+}
 
 type TtyAllocator = GbmAllocator<DrmDeviceFd>;
 type TtyExporter = GbmFramebufferExporter<DrmDeviceFd>;
@@ -120,14 +139,42 @@ pub fn init_tty(
         })
         .ok_or("no connected desktop display was found")?;
     let (connector, crtc) = connector;
-    let drm_mode = connector
-        .modes()
+    let modes = connector.modes();
+    let preferred_mode = modes
         .iter()
         .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
-        .or_else(|| connector.modes().first())
+        .or_else(|| modes.first())
         .copied()
         .ok_or("connected display has no usable modes")?;
+    let mode_settings = state.settings.output_mode();
+    let drm_mode = if mode_settings.uses_preferred_mode() {
+        preferred_mode
+    } else {
+        modes
+            .iter()
+            .filter(|mode| {
+                let (width, height) = mode.size();
+                mode_settings.matches_mode(width as u32, height as u32, mode.vrefresh())
+            })
+            .max_by_key(|mode| {
+                (
+                    mode.mode_type().contains(ModeTypeFlags::PREFERRED),
+                    mode.vrefresh(),
+                )
+            })
+            .copied()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "no supported output mode matches {}x{} at {} Hz",
+                        mode_settings.width, mode_settings.height, mode_settings.refresh_rate
+                    ),
+                )
+            })?
+    };
     let wl_mode = WlMode::from(drm_mode);
+    let preferred_wl_mode = WlMode::from(preferred_mode);
     let output_name = format!(
         "{}-{}",
         connector.interface().as_str(),
@@ -144,13 +191,21 @@ pub fn init_tty(
             serial_number: "Unknown".into(),
         },
     );
-    output.set_preferred(wl_mode);
-    output.change_current_state(Some(wl_mode), None, None, Some((0, 0).into()));
+    for mode in modes {
+        output.add_mode(WlMode::from(*mode));
+    }
+    output.set_preferred(preferred_wl_mode);
+    output.change_current_state(
+        Some(wl_mode),
+        None,
+        Some(Scale::Fractional(state.settings.output_scale())),
+        Some((0, 0).into()),
+    );
 
     let planes = output_manager.lock().device().planes(&crtc)?;
     let drm_output = output_manager
         .lock()
-        .initialize_output::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+        .initialize_output::<_, TtyRenderElement>(
             crtc,
             drm_mode,
             &[connector.handle()],
@@ -274,18 +329,37 @@ pub fn init_tty(
 }
 
 fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) {
-    let elements = match space_render_elements::<_, Window, _>(
+    let mut elements = match space_render_elements::<_, Window, _>(
         &mut runtime.renderer,
         [&state.space],
         &runtime.output,
         1.0,
     ) {
-        Ok(elements) => elements,
+        Ok(elements) => elements
+            .into_iter()
+            .map(TtyRenderElement::from)
+            .collect::<Vec<_>>(),
         Err(error) => {
             tracing::warn!(?error, "failed to collect output render elements");
             return;
         }
     };
+
+    let pointer_location = state.seat.get_pointer().unwrap().current_location();
+    let Some(output_geometry) = state.space.output_geometry(&runtime.output) else {
+        tracing::warn!("DRM output is not mapped in the compositor space");
+        return;
+    };
+    match crate::cursor::render_cursor_elements(
+        &mut runtime.renderer,
+        &state.cursor_status,
+        pointer_location - output_geometry.loc.to_f64(),
+        runtime.output.current_scale().fractional_scale(),
+        &state.cursor_buffer,
+    ) {
+        Ok(cursor_elements) => elements.extend(cursor_elements.into_iter().map(TtyRenderElement::from)),
+        Err(error) => tracing::warn!(?error, "failed to render cursor"),
+    }
 
     match runtime.drm_output.render_frame(
         &mut runtime.renderer,

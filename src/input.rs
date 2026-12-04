@@ -46,6 +46,15 @@ impl Lucompositor {
                             return FilterResult::Intercept(());
                         }
 
+                        if key_state == KeyState::Pressed
+                            && modifiers.logo
+                            && matches!(key.modified_sym(), Keysym::r | Keysym::R)
+                        {
+                            state.shortcut_keys.insert(keycode);
+                            state.rebuild_compositor();
+                            return FilterResult::Intercept(());
+                        }
+
                         FilterResult::Forward
                     },
                 );

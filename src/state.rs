@@ -11,8 +11,9 @@ use crate::foreign_toplevel::ForeignToplevelManagementState;
 use crate::settings::CompositorSettings;
 
 use smithay::{
+    backend::renderer::element::memory::MemoryRenderBuffer,
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
-    input::{Seat, SeatState},
+    input::{Seat, SeatState, pointer::CursorImageStatus},
     input::keyboard::Keycode,
     reexports::{
         calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction, generic::Generic},
@@ -27,6 +28,7 @@ use smithay::{
         compositor::{CompositorClientState, CompositorState},
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
+        selection::primary_selection::PrimarySelectionState,
         shell::xdg::XdgShellState,
         shm::ShmState,
         socket::ListeningSocketSource,
@@ -49,6 +51,7 @@ pub struct Lucompositor {
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Lucompositor>,
     pub data_device_state: DataDeviceState,
+    pub primary_selection_state: PrimarySelectionState,
     pub popups: PopupManager,
 
     pub seat: Seat<Self>,
@@ -57,6 +60,10 @@ pub struct Lucompositor {
     pub minimized_windows: HashMap<WlSurface, MinimizedWindow>,
     pub foreign_toplevel_state: ForeignToplevelManagementState,
     pub settings: CompositorSettings,
+    pub cursor_status: CursorImageStatus,
+    pub cursor_buffer: MemoryRenderBuffer,
+    pub restart_requested: bool,
+    pub fatal_error: Option<String>,
 }
 
 impl Lucompositor {
@@ -85,6 +92,7 @@ impl Lucompositor {
 
         // Data device is responsible for clipboard and drag-and-drop
         let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
 
         // A seat is a group of keyboards, pointer and touch devices.
         // A seat typically has a pointer and maintains a keyboard focus and a pointer focus.
@@ -125,6 +133,7 @@ impl Lucompositor {
             output_manager_state,
             seat_state,
             data_device_state,
+            primary_selection_state,
             popups,
             layer_shell_state,
             seat,
@@ -133,6 +142,10 @@ impl Lucompositor {
             minimized_windows: HashMap::new(),
             foreign_toplevel_state,
             settings,
+            cursor_status: CursorImageStatus::default_named(),
+            cursor_buffer: crate::cursor::default_pointer_buffer(),
+            restart_requested: false,
+            fatal_error: None,
         })
     }
 
