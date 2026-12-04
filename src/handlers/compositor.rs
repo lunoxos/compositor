@@ -46,6 +46,7 @@ impl CompositorHandler for Lucompositor {
         };
 
         xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
+        self.sync_toplevel_metadata(surface);
         resize_grab::handle_commit(&mut self.space, surface);
 
         // Handle layer surface commits and send the initial configure after the first commit.

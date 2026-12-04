@@ -34,6 +34,21 @@ impl XdgShellHandler for Lucompositor {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        let (title, app_id) = with_states(surface.wl_surface(), |states| {
+            let attributes = states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .unwrap()
+                .lock()
+                .unwrap();
+            (
+                attributes.title.clone().unwrap_or_default(),
+                attributes.app_id.clone().unwrap_or_default(),
+            )
+        });
+        self.foreign_toplevel_state
+            .new_toplevel::<Self>(surface.wl_surface().clone(), title, app_id);
+
         let window = Window::new_wayland_window(surface);
         self.space.map_element(window, (0, 0), false);
     }
@@ -73,42 +88,7 @@ impl XdgShellHandler for Lucompositor {
     }
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
-        let wl_surface = surface.wl_surface().clone();
-        let Some(window) = self
-            .space
-            .elements()
-            .find(|window| window.toplevel().unwrap().wl_surface() == &wl_surface)
-            .cloned()
-        else {
-            return;
-        };
-
-        window.set_activated(false);
-        surface.with_pending_state(|state| {
-            state.states.set(xdg_toplevel::State::Suspended);
-        });
-        surface.send_pending_configure();
-
-        self.space.unmap_elem(&window);
-        self.minimized_windows.insert(wl_surface, window);
-
-        let pointer = self.seat.get_pointer().unwrap();
-        let location = pointer.current_location();
-        let focus = self.surface_under(location);
-        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-        let time = smithay::backend::input::InputTime::now();
-        pointer.motion(
-            self,
-            focus,
-            &MotionEvent {
-                location,
-                serial,
-                time,
-            },
-        );
-        pointer.frame(self);
-
-        self.focus_topmost_window();
+        self.minimize_window(surface.wl_surface());
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
@@ -135,6 +115,7 @@ impl XdgShellHandler for Lucompositor {
         }
         self.maximized_windows.remove(wl_surface);
         self.minimized_windows.remove(wl_surface);
+        self.foreign_toplevel_state.remove_toplevel(wl_surface);
 
         self.focus_topmost_window();
     }
@@ -284,21 +265,124 @@ pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: 
 }
 
 impl Lucompositor {
+    pub(crate) fn minimize_window(&mut self, wl_surface: &WlSurface) {
+        let Some(window) = self
+            .space
+            .elements()
+            .find(|window| window.toplevel().unwrap().wl_surface() == wl_surface)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(location) = self.space.element_location(&window) else {
+            return;
+        };
+        let toplevel = window.toplevel().unwrap();
+
+        window.set_activated(false);
+        toplevel.with_pending_state(|state| {
+            state.states.set(xdg_toplevel::State::Suspended);
+        });
+        toplevel.send_pending_configure();
+
+        self.space.unmap_elem(&window);
+        self.minimized_windows.insert(
+            wl_surface.clone(),
+            crate::state::MinimizedWindow { window, location },
+        );
+        self.foreign_toplevel_state
+            .set_minimized(wl_surface, true);
+        self.foreign_toplevel_state
+            .set_activated(wl_surface, false);
+
+        let pointer = self.seat.get_pointer().unwrap();
+        let location = pointer.current_location();
+        let focus = self.surface_under(location);
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        let time = smithay::backend::input::InputTime::now();
+        pointer.motion(
+            self,
+            focus,
+            &MotionEvent {
+                location,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+
+        self.focus_topmost_window();
+    }
+
+    pub(crate) fn restore_window(&mut self, wl_surface: &WlSurface) {
+        let Some(minimized) = self.minimized_windows.remove(wl_surface) else {
+            return;
+        };
+        let toplevel = minimized.window.toplevel().unwrap();
+        toplevel.with_pending_state(|state| {
+            state.states.unset(xdg_toplevel::State::Suspended);
+        });
+        toplevel.send_pending_configure();
+        self.space
+            .map_element(minimized.window, minimized.location, true);
+        self.foreign_toplevel_state
+            .set_minimized(wl_surface, false);
+        self.activate_window(wl_surface);
+    }
+
+    pub(crate) fn activate_window(&mut self, wl_surface: &WlSurface) {
+        if self.minimized_windows.contains_key(wl_surface) {
+            self.restore_window(wl_surface);
+            return;
+        }
+
+        let Some(window) = self
+            .space
+            .elements()
+            .find(|window| window.toplevel().unwrap().wl_surface() == wl_surface)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(location) = self.space.element_location(&window) else {
+            return;
+        };
+        self.space.map_element(window, location, true);
+        self.focus_window(wl_surface);
+    }
+
     fn focus_topmost_window(&mut self) {
+        let focused = self
+            .space
+            .elements()
+            .last()
+            .and_then(|window| window.toplevel())
+            .map(|toplevel| toplevel.wl_surface().clone());
+        if let Some(surface) = focused.as_ref() {
+            self.focus_window(surface);
+        } else {
+            let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+            self.seat
+                .get_keyboard()
+                .unwrap()
+                .set_focus(self, Option::<WlSurface>::None, serial);
+        }
+    }
+
+    fn focus_window(&mut self, wl_surface: &WlSurface) {
         let serial = smithay::utils::SERIAL_COUNTER.next_serial();
         let keyboard = self.seat.get_keyboard().unwrap();
 
-        if let Some(window) = self.space.elements().last().cloned() {
-            window.set_activated(true);
-            window.toplevel().unwrap().send_pending_configure();
-            keyboard.set_focus(
-                self,
-                Some(window.toplevel().unwrap().wl_surface().clone()),
-                serial,
-            );
-        } else {
-            keyboard.set_focus(self, Option::<WlSurface>::None, serial);
+        let windows: Vec<_> = self.space.elements().cloned().collect();
+        for window in windows {
+            let toplevel = window.toplevel().unwrap();
+            let activated = toplevel.wl_surface() == wl_surface;
+            window.set_activated(activated);
+            toplevel.send_pending_configure();
+            self.foreign_toplevel_state
+                .set_activated(toplevel.wl_surface(), activated);
         }
+        keyboard.set_focus(self, Some(wl_surface.clone()), serial);
     }
 
     pub(crate) fn restore_maximized_window(

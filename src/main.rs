@@ -4,6 +4,7 @@
 mod handlers;
 
 mod grabs;
+mod foreign_toplevel;
 mod input;
 mod settings;
 mod spawn;

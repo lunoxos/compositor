@@ -7,6 +7,7 @@ use std::{
 
 use smithay::wayland::shell::wlr_layer::WlrLayerShellState;
 
+use crate::foreign_toplevel::ForeignToplevelManagementState;
 use crate::settings::CompositorSettings;
 
 use smithay::{
@@ -53,7 +54,8 @@ pub struct Lucompositor {
     pub seat: Seat<Self>,
     pub shortcut_keys: HashSet<Keycode>,
     pub maximized_windows: HashMap<WlSurface, Rectangle<i32, Logical>>,
-    pub minimized_windows: HashMap<WlSurface, Window>,
+    pub minimized_windows: HashMap<WlSurface, MinimizedWindow>,
+    pub foreign_toplevel_state: ForeignToplevelManagementState,
     pub settings: CompositorSettings,
 }
 
@@ -74,6 +76,7 @@ impl Lucompositor {
         // Initialize protocols needed for displaying windows
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let foreign_toplevel_state = ForeignToplevelManagementState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let popups = PopupManager::default();
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
@@ -128,6 +131,7 @@ impl Lucompositor {
             shortcut_keys: HashSet::new(),
             maximized_windows: HashMap::new(),
             minimized_windows: HashMap::new(),
+            foreign_toplevel_state,
             settings,
         })
     }
@@ -198,6 +202,11 @@ impl Lucompositor {
                 .map(|(s, p)| (s, (p + location).to_f64()))
         })
     }
+}
+
+pub struct MinimizedWindow {
+    pub window: Window,
+    pub location: Point<i32, Logical>,
 }
 
 /// Data associated with a wayland client that connects to Lucompositor.
