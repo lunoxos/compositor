@@ -2,11 +2,11 @@
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
         keyboard::{FilterResult, Keysym},
-        pointer::{AxisFrame, ButtonEvent, MotionEvent},
+        pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::SERIAL_COUNTER,
@@ -50,7 +50,50 @@ impl Lucompositor {
                     },
                 );
             }
-            InputEvent::PointerMotion { .. } => {}
+            InputEvent::PointerMotion { event, .. } => {
+                let Some(output) = self.space.outputs().next() else {
+                    return;
+                };
+                let Some(output_geo) = self.space.output_geometry(output) else {
+                    return;
+                };
+                if output_geo.size.w <= 0 || output_geo.size.h <= 0 {
+                    return;
+                }
+
+                let pointer = self.seat.get_pointer().unwrap();
+                let mut location = pointer.current_location() + event.delta();
+                location.x = location.x.clamp(
+                    output_geo.loc.x as f64,
+                    (output_geo.loc.x + output_geo.size.w) as f64 - 0.01,
+                );
+                location.y = location.y.clamp(
+                    output_geo.loc.y as f64,
+                    (output_geo.loc.y + output_geo.size.h) as f64 - 0.01,
+                );
+
+                let serial = SERIAL_COUNTER.next_serial();
+                let under = self.surface_under(location);
+                pointer.relative_motion(
+                    self,
+                    under.clone(),
+                    &RelativeMotionEvent {
+                        delta: event.delta(),
+                        delta_unaccel: event.delta_unaccel(),
+                        time: event.time(),
+                    },
+                );
+                pointer.motion(
+                    self,
+                    under,
+                    &MotionEvent {
+                        location,
+                        serial,
+                        time: event.time(),
+                    },
+                );
+                pointer.frame(self);
+            }
             InputEvent::PointerMotionAbsolute { event, .. } => {
                 let Some(output) = self.space.outputs().next() else {
                     return;

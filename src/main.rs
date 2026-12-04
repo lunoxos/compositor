@@ -9,13 +9,18 @@ mod input;
 mod settings;
 mod spawn;
 mod state;
+mod tty;
 mod winit;
 
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
+use std::{env, io};
 pub use state::Lucompositor;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     init_logging();
+
+    // Detect an existing Wayland display before Lucompositor creates its own socket.
+    let backend = select_backend()?;
 
     let mut event_loop: EventLoop<Lucompositor> = EventLoop::try_new()?;
 
@@ -23,8 +28,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut state = Lucompositor::new(&mut event_loop, display)?;
 
-    // Open a Wayland/X11 window for our nested compositor
-    crate::winit::init_winit(&mut event_loop, &mut state)?;
+    match backend {
+        Backend::Nested => {
+            tracing::info!("Starting nested compositor inside the current Wayland session");
+            crate::winit::init_winit(&mut event_loop, &mut state)?;
+        }
+        Backend::Tty => {
+            tracing::info!("Starting compositor directly on the active TTY");
+            crate::tty::init_tty(&mut event_loop, &mut state)?;
+        }
+    }
 
     // Set WAYLAND_DISPLAY to our socket name, so child processes connect to Lucompositor rather
     // than the host compositor
@@ -38,6 +51,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
 
     Ok(())
+}
+
+enum Backend {
+    Nested,
+    Tty,
+}
+
+fn select_backend() -> Result<Backend, io::Error> {
+    match env::var("XDG_SESSION_TYPE").as_deref() {
+        Ok("x11") => Err(io::Error::other(
+            "X11 sessions are not supported; run Lunox from a Wayland session or TTY",
+        )),
+        Ok("wayland") if env::var_os("WAYLAND_DISPLAY").is_some() => Ok(Backend::Nested),
+        Ok("wayland") => Err(io::Error::other(
+            "Wayland session is missing WAYLAND_DISPLAY; refusing to take over its display",
+        )),
+        _ if env::var_os("WAYLAND_DISPLAY").is_some() => Ok(Backend::Nested),
+        _ => Ok(Backend::Tty),
+    }
 }
 
 fn init_logging() {
