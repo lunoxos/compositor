@@ -12,7 +12,7 @@ use smithay::{
             protocol::{wl_seat, wl_surface::WlSurface},
         },
     },
-    utils::{Rectangle, Serial},
+    utils::{Logical, Point, Rectangle, Serial},
     wayland::{
         compositor::with_states,
         shell::xdg::{
@@ -38,6 +38,40 @@ impl XdgShellHandler for Lucompositor {
         self.space.map_element(window, (0, 0), false);
     }
 
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        let wl_surface = surface.wl_surface().clone();
+        let Some(window) = self
+            .space
+            .elements()
+            .find(|window| window.toplevel().unwrap().wl_surface() == &wl_surface)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(output) = self.space.outputs().next() else {
+            return;
+        };
+        let Some(location) = self.space.element_location(&window) else {
+            return;
+        };
+        let output_geometry = self.space.output_geometry(output).unwrap();
+
+        self.maximized_windows
+            .entry(wl_surface)
+            .or_insert_with(|| Rectangle::new(location, window.geometry().size));
+
+        surface.with_pending_state(|state| {
+            state.states.set(xdg_toplevel::State::Maximized);
+            state.size = Some(output_geometry.size);
+        });
+        surface.send_pending_configure();
+        self.space.map_element(window, output_geometry.loc, true);
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        self.restore_maximized_window(&surface, None);
+    }
+
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
         self.unconstrain_popup(&surface);
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));
@@ -60,6 +94,7 @@ impl XdgShellHandler for Lucompositor {
         if let Some(window) = window {
             self.space.unmap_elem(&window);
         }
+        self.maximized_windows.remove(wl_surface);
 
         // Reassign keyboard focus to the topmost remaining window, or clear it
         let serial = smithay::utils::SERIAL_COUNTER.next_serial();
@@ -104,6 +139,7 @@ impl XdgShellHandler for Lucompositor {
                 start_data,
                 window,
                 initial_window_location,
+                started: false,
             };
 
             pointer.set_grab(self, grab, serial, Focus::Clear);
@@ -218,6 +254,46 @@ pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: 
 }
 
 impl Lucompositor {
+    pub(crate) fn restore_maximized_window(
+        &mut self,
+        surface: &ToplevelSurface,
+        pointer_location: Option<Point<f64, Logical>>,
+    ) -> Option<Point<i32, Logical>> {
+        let wl_surface = surface.wl_surface();
+        let restore_geometry = self.maximized_windows.remove(wl_surface);
+        let restore_size = restore_geometry.as_ref().map(|geometry| geometry.size);
+
+        surface.with_pending_state(|state| {
+            state.states.unset(xdg_toplevel::State::Maximized);
+            state.size = restore_size;
+        });
+        surface.send_pending_configure();
+
+        let window = self
+            .space
+            .elements()
+            .find(|window| window.toplevel().unwrap().wl_surface() == wl_surface)
+            .cloned()?;
+        let geometry = restore_geometry?;
+        let location = if let Some(pointer) = pointer_location {
+            let maximized_location = self.space.element_location(&window)?;
+            let maximized_width = window.geometry().size.w;
+            let x = if maximized_width > 0 {
+                let relative_x = (pointer.x - maximized_location.x as f64)
+                    .clamp(0.0, maximized_width as f64);
+                pointer.x - relative_x / maximized_width as f64 * geometry.size.w as f64
+            } else {
+                geometry.loc.x as f64
+            };
+            Point::from((x.round() as i32, maximized_location.y))
+        } else {
+            geometry.loc
+        };
+
+        self.space.map_element(window, location, true);
+        Some(location)
+    }
+
     fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
             return;

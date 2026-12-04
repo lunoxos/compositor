@@ -5,6 +5,7 @@ mod handlers;
 
 mod grabs;
 mod input;
+mod settings;
 mod spawn;
 mod state;
 mod winit;
@@ -19,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let display: Display<Lucompositor> = Display::new()?;
 
-    let mut state = Lucompositor::new(&mut event_loop, display);
+    let mut state = Lucompositor::new(&mut event_loop, display)?;
 
     // Open a Wayland/X11 window for our nested compositor
     crate::winit::init_winit(&mut event_loop, &mut state)?;

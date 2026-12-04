@@ -21,6 +21,7 @@ pub struct MoveSurfaceGrab {
     pub start_data: PointerGrabStartData<Lucompositor>,
     pub window: Window,
     pub initial_window_location: Point<i32, Logical>,
+    pub started: bool,
 }
 
 impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
@@ -35,6 +36,28 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
         handle.motion(data, None, event);
 
         let delta = event.location - self.start_data.location;
+        if !self.started {
+            let threshold = data.settings.drag_threshold() as f64;
+            let distance_squared = delta.x * delta.x + delta.y * delta.y;
+            if distance_squared == 0.0 || distance_squared < threshold * threshold {
+                return;
+            }
+
+            self.started = true;
+        }
+
+        let toplevel = self.window.toplevel().unwrap();
+        if data.maximized_windows.contains_key(toplevel.wl_surface()) {
+            if !data.settings.unmaximize_on_drag() {
+                return;
+            }
+            if let Some(location) =
+                data.restore_maximized_window(&toplevel, Some(self.start_data.location))
+            {
+                self.initial_window_location = location;
+            }
+        }
+
         let new_location = self.initial_window_location.to_f64() + delta;
         data.space
             .map_element(self.window.clone(), new_location.to_i32_round(), true);

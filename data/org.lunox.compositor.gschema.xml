@@ -1,0 +1,13 @@
+<schemalist>
+  <schema id="org.lunox.compositor" path="/org/lunox/compositor/">
+    <key name="drag-threshold" type="u">
+      <default>8</default>
+      <range min="0" max="128"/>
+      <summary>Pointer movement required to start a window drag</summary>
+    </key>
+    <key name="unmaximize-on-drag" type="b">
+      <default>true</default>
+      <summary>Restore maximized windows when dragging them</summary>
+    </key>
+  </schema>
+</schemalist>

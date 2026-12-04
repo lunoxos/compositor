@@ -1,7 +1,13 @@
 // src/state.rs
-use std::{collections::HashSet, ffi::OsString, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsString,
+    sync::Arc,
+};
 
 use smithay::wayland::shell::wlr_layer::WlrLayerShellState;
+
+use crate::settings::CompositorSettings;
 
 use smithay::{
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
@@ -15,7 +21,7 @@ use smithay::{
             protocol::wl_surface::WlSurface,
         },
     },
-    utils::{Logical, Point},
+    utils::{Logical, Point, Rectangle},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         output::OutputManagerState,
@@ -46,11 +52,17 @@ pub struct Lucompositor {
 
     pub seat: Seat<Self>,
     pub shortcut_keys: HashSet<Keycode>,
+    pub maximized_windows: HashMap<WlSurface, Rectangle<i32, Logical>>,
+    pub settings: CompositorSettings,
 }
 
 impl Lucompositor {
-    pub fn new(event_loop: &mut EventLoop<Self>, display: Display<Self>) -> Self {
+    pub fn new(
+        event_loop: &mut EventLoop<Self>,
+        display: Display<Self>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let start_time = std::time::Instant::now();
+        let settings = CompositorSettings::new()?;
 
         let dh = display.handle();
 
@@ -95,7 +107,7 @@ impl Lucompositor {
         // Get the loop signal, used to stop the event loop
         let loop_signal = event_loop.get_signal();
 
-        Self {
+        Ok(Self {
             start_time,
             display_handle: dh,
 
@@ -113,7 +125,9 @@ impl Lucompositor {
             layer_shell_state,
             seat,
             shortcut_keys: HashSet::new(),
-        }
+            maximized_windows: HashMap::new(),
+            settings,
+        })
     }
 
     fn init_wayland_listener(display: Display<Lucompositor>, event_loop: &mut EventLoop<Self>) -> OsString {
