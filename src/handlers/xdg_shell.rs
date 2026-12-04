@@ -3,7 +3,7 @@ use smithay::{
     desktop::{PopupKind, PopupManager, Space, Window, find_popup_root_surface, get_popup_toplevel_coords},
     input::{
         Seat,
-        pointer::{Focus, GrabStartData as PointerGrabStartData},
+        pointer::{Focus, GrabStartData as PointerGrabStartData, MotionEvent},
     },
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
@@ -72,6 +72,45 @@ impl XdgShellHandler for Lucompositor {
         self.restore_maximized_window(&surface, None);
     }
 
+    fn minimize_request(&mut self, surface: ToplevelSurface) {
+        let wl_surface = surface.wl_surface().clone();
+        let Some(window) = self
+            .space
+            .elements()
+            .find(|window| window.toplevel().unwrap().wl_surface() == &wl_surface)
+            .cloned()
+        else {
+            return;
+        };
+
+        window.set_activated(false);
+        surface.with_pending_state(|state| {
+            state.states.set(xdg_toplevel::State::Suspended);
+        });
+        surface.send_pending_configure();
+
+        self.space.unmap_elem(&window);
+        self.minimized_windows.insert(wl_surface, window);
+
+        let pointer = self.seat.get_pointer().unwrap();
+        let location = pointer.current_location();
+        let focus = self.surface_under(location);
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        let time = smithay::backend::input::InputTime::now();
+        pointer.motion(
+            self,
+            focus,
+            &MotionEvent {
+                location,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+
+        self.focus_topmost_window();
+    }
+
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
         self.unconstrain_popup(&surface);
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));
@@ -95,18 +134,9 @@ impl XdgShellHandler for Lucompositor {
             self.space.unmap_elem(&window);
         }
         self.maximized_windows.remove(wl_surface);
+        self.minimized_windows.remove(wl_surface);
 
-        // Reassign keyboard focus to the topmost remaining window, or clear it
-        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-        let keyboard = self.seat.get_keyboard().unwrap();
-
-        if let Some(next_window) = self.space.elements().last().cloned() {
-            next_window.set_activated(true);
-            next_window.toplevel().unwrap().send_pending_configure();
-            keyboard.set_focus(self, Some(next_window.toplevel().unwrap().wl_surface().clone()), serial);
-        } else {
-            keyboard.set_focus(self, Option::<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>::None, serial);
-        }
+        self.focus_topmost_window();
     }
 
     fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {
@@ -254,6 +284,23 @@ pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: 
 }
 
 impl Lucompositor {
+    fn focus_topmost_window(&mut self) {
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        let keyboard = self.seat.get_keyboard().unwrap();
+
+        if let Some(window) = self.space.elements().last().cloned() {
+            window.set_activated(true);
+            window.toplevel().unwrap().send_pending_configure();
+            keyboard.set_focus(
+                self,
+                Some(window.toplevel().unwrap().wl_surface().clone()),
+                serial,
+            );
+        } else {
+            keyboard.set_focus(self, Option::<WlSurface>::None, serial);
+        }
+    }
+
     pub(crate) fn restore_maximized_window(
         &mut self,
         surface: &ToplevelSurface,

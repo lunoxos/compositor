@@ -53,6 +53,7 @@ pub struct Lucompositor {
     pub seat: Seat<Self>,
     pub shortcut_keys: HashSet<Keycode>,
     pub maximized_windows: HashMap<WlSurface, Rectangle<i32, Logical>>,
+    pub minimized_windows: HashMap<WlSurface, Window>,
     pub settings: CompositorSettings,
 }
 
@@ -126,6 +127,7 @@ impl Lucompositor {
             seat,
             shortcut_keys: HashSet::new(),
             maximized_windows: HashMap::new(),
+            minimized_windows: HashMap::new(),
             settings,
         })
     }
