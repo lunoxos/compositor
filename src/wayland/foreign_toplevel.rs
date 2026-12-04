@@ -1,17 +1,13 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use smithay::{
     reexports::{
         wayland_protocols_wlr::foreign_toplevel::v1::server::{
-            zwlr_foreign_toplevel_handle_v1::{
-                self, ZwlrForeignToplevelHandleV1,
-            },
-            zwlr_foreign_toplevel_manager_v1::{
-                self, ZwlrForeignToplevelManagerV1,
-            },
+            zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
+            zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
         },
         wayland_server::{
             Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, Weak,
@@ -22,7 +18,7 @@ use smithay::{
     wayland::{Dispatch2, GlobalDispatch2},
 };
 
-use crate::Lucompositor;
+use crate::compositor::Lucompositor;
 
 pub trait ForeignToplevelManagementHandler: 'static {
     fn foreign_toplevel_state(&mut self) -> &mut ForeignToplevelManagementState;
@@ -66,8 +62,20 @@ impl ForeignToplevelHandle {
         }
     }
 
+    fn lock_inner(&self) -> Option<MutexGuard<'_, ForeignToplevelInner>> {
+        match self.inner.lock() {
+            Ok(guard) => Some(guard),
+            Err(error) => {
+                tracing::error!(?error, "foreign toplevel handle mutex poisoned");
+                None
+            }
+        }
+    }
+
     fn resources(&self) -> Vec<ZwlrForeignToplevelHandleV1> {
-        let mut inner = self.inner.lock().unwrap();
+        let Some(mut inner) = self.lock_inner() else {
+            return Vec::new();
+        };
         inner.instances.retain(|handle| handle.upgrade().is_ok());
         inner
             .instances
@@ -77,7 +85,9 @@ impl ForeignToplevelHandle {
     }
 
     fn init_instance(&self, resource: ZwlrForeignToplevelHandleV1) {
-        let mut inner = self.inner.lock().unwrap();
+        let Some(mut inner) = self.lock_inner() else {
+            return;
+        };
         resource.title(inner.title.clone());
         resource.app_id(inner.app_id.clone());
         resource.state(encode_states(inner.minimized, inner.activated));
@@ -89,19 +99,19 @@ impl ForeignToplevelHandle {
     }
 
     fn remove_instance(&self, resource: &ZwlrForeignToplevelHandleV1) {
-        self.inner
-            .lock()
-            .unwrap()
-            .instances
-            .retain(|instance| instance != resource);
+        if let Some(mut inner) = self.lock_inner() {
+            inner.instances.retain(|instance| instance != resource);
+        }
     }
 
-    fn surface(&self) -> WlSurface {
-        self.inner.lock().unwrap().surface.clone()
+    fn surface(&self) -> Option<WlSurface> {
+        self.lock_inner().map(|inner| inner.surface.clone())
     }
 
     fn send_metadata(&self, title: String, app_id: String) {
-        let mut inner = self.inner.lock().unwrap();
+        let Some(mut inner) = self.lock_inner() else {
+            return;
+        };
         if inner.closed || (inner.title == title && inner.app_id == app_id) {
             return;
         }
@@ -124,7 +134,9 @@ impl ForeignToplevelHandle {
     }
 
     fn set_minimized(&self, minimized: bool) {
-        let mut inner = self.inner.lock().unwrap();
+        let Some(mut inner) = self.lock_inner() else {
+            return;
+        };
         if inner.closed || inner.minimized == minimized {
             return;
         }
@@ -135,7 +147,9 @@ impl ForeignToplevelHandle {
     }
 
     fn set_activated(&self, activated: bool) {
-        let mut inner = self.inner.lock().unwrap();
+        let Some(mut inner) = self.lock_inner() else {
+            return;
+        };
         if inner.closed || inner.activated == activated {
             return;
         }
@@ -153,7 +167,9 @@ impl ForeignToplevelHandle {
     }
 
     fn send_closed(&self) {
-        let mut inner = self.inner.lock().unwrap();
+        let Some(mut inner) = self.lock_inner() else {
+            return;
+        };
         if inner.closed {
             return;
         }
@@ -206,12 +222,8 @@ impl ForeignToplevelManagementState {
         self.global.clone()
     }
 
-    pub fn new_toplevel<D>(
-        &mut self,
-        surface: WlSurface,
-        title: String,
-        app_id: String,
-    ) where
+    pub fn new_toplevel<D>(&mut self, surface: WlSurface, title: String, app_id: String)
+    where
         D: ForeignToplevelManagementHandler
             + Dispatch<ZwlrForeignToplevelHandleV1, ForeignToplevelHandle>,
     {
@@ -241,11 +253,8 @@ impl ForeignToplevelManagementState {
         }
     }
 
-    fn bind_manager<D>(
-        &mut self,
-        client: &Client,
-        manager: ZwlrForeignToplevelManagerV1,
-    ) where
+    fn bind_manager<D>(&mut self, client: &Client, manager: ZwlrForeignToplevelManagerV1)
+    where
         D: ForeignToplevelManagementHandler
             + Dispatch<ZwlrForeignToplevelHandleV1, ForeignToplevelHandle>,
     {
@@ -305,14 +314,7 @@ impl ForeignToplevelManagementHandler for Lucompositor {
     }
 
     fn close_toplevel(&mut self, surface: &WlSurface) {
-        if let Some(toplevel) = self
-            .xdg_shell_state
-            .toplevel_surfaces()
-            .iter()
-            .find(|toplevel| toplevel.wl_surface() == surface)
-        {
-            toplevel.send_close();
-        }
+        self.close_window(surface);
     }
 }
 
@@ -326,18 +328,20 @@ impl Lucompositor {
         {
             return;
         }
-        let (title, app_id) = smithay::wayland::compositor::with_states(surface, |states| {
-            let attributes = states
+        let Some((title, app_id)) = smithay::wayland::compositor::with_states(surface, |states| {
+            states
                 .data_map
                 .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
-                .unwrap()
-                .lock()
-                .unwrap();
-            (
-                attributes.title.clone().unwrap_or_default(),
-                attributes.app_id.clone().unwrap_or_default(),
-            )
-        });
+                .and_then(|data| data.lock().ok())
+                .map(|attributes| {
+                    (
+                        attributes.title.clone().unwrap_or_default(),
+                        attributes.app_id.clone().unwrap_or_default(),
+                    )
+                })
+        }) else {
+            return;
+        };
         self.foreign_toplevel_state
             .update_metadata(surface, title, app_id);
     }
@@ -415,7 +419,9 @@ impl<D: ForeignToplevelManagementHandler> Dispatch2<ZwlrForeignToplevelHandleV1,
         _display_handle: &DisplayHandle,
         _data_init: &mut DataInit<'_, D>,
     ) {
-        let surface = self.surface();
+        let Some(surface) = self.surface() else {
+            return;
+        };
         match request {
             zwlr_foreign_toplevel_handle_v1::Request::SetMinimized => {
                 state.minimize_toplevel(&surface);

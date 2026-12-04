@@ -1,13 +1,12 @@
-// src/handlers/layer_shell.rs
 use smithay::{
-    desktop::{layer_map_for_output, LayerSurface as DesktopLayerSurface},
+    desktop::{LayerSurface as DesktopLayerSurface, layer_map_for_output},
     reexports::wayland_server::protocol::wl_output::WlOutput,
     wayland::shell::wlr_layer::{
         Layer, LayerSurface, WlrLayerShellHandler, WlrLayerShellState,
     },
 };
 
-use crate::Lucompositor;
+use crate::compositor::Lucompositor;
 
 impl WlrLayerShellHandler for Lucompositor {
     fn shell_state(&mut self) -> &mut WlrLayerShellState {
@@ -42,10 +41,10 @@ impl WlrLayerShellHandler for Lucompositor {
             return;
         };
 
-        // Wrap the protocol surface in the desktop LayerSurface type
+        // Wrap the protocol surface in the desktop LayerSurface type.
         let desktop_surface = DesktopLayerSurface::new(surface.clone(), namespace.clone());
 
-        // Insert into the output's LayerMap
+        // Insert into the output's LayerMap.
         let mut map = layer_map_for_output(&output);
         if let Err(e) = map.map_layer(&desktop_surface) {
             tracing::warn!("failed to map layer surface: {:?}", e);
@@ -59,11 +58,10 @@ impl WlrLayerShellHandler for Lucompositor {
             layer,
             output.name()
         );
-
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
-        // Find which output's map contains this surface and unmap it
+        // Find which output's map contains this surface and unmap it.
         for output in self.space.outputs() {
             let mut map = layer_map_for_output(output);
             let layer = map

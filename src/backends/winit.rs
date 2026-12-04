@@ -1,21 +1,23 @@
-// src/winit.rs
 use std::time::Duration;
 
 use smithay::{
     backend::{
-        renderer::{
-            damage::OutputDamageTracker,
-            gles::GlesRenderer,
-        },
+        renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
         winit::{self, WinitEvent},
     },
+    desktop::layer_map_for_output,
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::calloop::EventLoop,
     utils::Transform,
-    desktop::layer_map_for_output,
 };
 
-use crate::Lucompositor;
+use crate::{
+    compositor::Lucompositor,
+    frames::{
+        cursor::{CursorRenderElement, render_cursor_elements},
+        frame_clear_color, send_frame_callbacks,
+    },
+};
 
 pub fn init_winit(
     event_loop: &mut EventLoop<Lucompositor>,
@@ -73,28 +75,10 @@ pub fn init_winit(
                     layer.layer_surface().send_configure();
                 }
 
-                if let Some(output_geometry) = state.space.output_geometry(&output) {
-                    let windows: Vec<_> = state.space.elements().cloned().collect();
-                    for window in windows {
-                        let Some(toplevel) = window.toplevel() else {
-                            continue;
-                        };
-                        let surface = toplevel.wl_surface().clone();
-                        if !state.maximized_windows.contains_key(&surface) {
-                            continue;
-                        }
-
-                        toplevel.with_pending_state(|pending| {
-                            pending.size = Some(output_geometry.size);
-                        });
-                        toplevel.send_pending_configure();
-                        state.space.map_element(window, output_geometry.loc, true);
-                    }
-                }
+                state.resize_maximized_windows_for_output(&output);
             }
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => {
-                let pointer_location = state.seat.get_pointer().unwrap().current_location();
                 let Some(output_geometry) = state.space.output_geometry(&output) else {
                     tracing::warn!("Winit output is not mapped in the compositor space");
                     return;
@@ -103,29 +87,35 @@ pub fn init_winit(
                 let render_spaces = fullscreen_space
                     .as_ref()
                     .map_or_else(|| vec![&state.space], |space| vec![space]);
-                let clear_color = if fullscreen_space.is_some() {
-                    [0.0, 0.0, 0.0, 1.0]
-                } else {
-                    fallback_color
-                };
+                let clear_color = frame_clear_color(fullscreen_space.is_some(), fallback_color);
                 let damage = {
-                    let (renderer, mut framebuffer) = backend.bind().unwrap();
-                    let cursor_elements = match crate::cursor::render_cursor_elements(
-                        renderer,
-                        &state.cursor_status,
-                        pointer_location - output_geometry.loc.to_f64(),
-                        output_scale,
-                        &state.cursor_buffer,
-                    ) {
-                        Ok(elements) => elements,
+                    let (renderer, mut framebuffer) = match backend.bind() {
+                        Ok(bound) => bound,
                         Err(error) => {
-                            tracing::warn!(?error, "failed to render cursor");
-                            Vec::new()
+                            tracing::warn!(?error, "failed to bind winit backend");
+                            return;
                         }
                     };
-                    let result = smithay::desktop::space::render_output::<
+                    let cursor_elements = if let Some(pointer) = state.seat.get_pointer() {
+                        match render_cursor_elements(
+                            renderer,
+                            &state.cursor_status,
+                            pointer.current_location() - output_geometry.loc.to_f64(),
+                            output_scale,
+                            &state.cursor_buffer,
+                        ) {
+                            Ok(elements) => elements,
+                            Err(error) => {
+                                tracing::warn!(?error, "failed to render cursor");
+                                Vec::new()
+                            }
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    let result = match smithay::desktop::space::render_output::<
                         _,
-                        crate::cursor::CursorRenderElement<GlesRenderer>,
+                        CursorRenderElement<GlesRenderer>,
                         _,
                         _,
                     >(
@@ -138,44 +128,22 @@ pub fn init_winit(
                         &cursor_elements,
                         &mut damage_tracker,
                         clear_color,
-                    )
-                    .unwrap();
+                    ) {
+                        Ok(result) => result,
+                        Err(error) => {
+                            tracing::warn!(?error, "failed to render winit frame");
+                            return;
+                        }
+                    };
                     result.damage.cloned()
                 };
                 if let Some(damage) = damage.as_deref() {
-                    backend.submit(Some(damage)).unwrap();
+                    if let Err(error) = backend.submit(Some(damage)) {
+                        tracing::warn!(?error, "failed to submit winit frame");
+                    }
                 }
 
-                let frame_time = state.start_time.elapsed();
-                if let Some(fullscreen) = state.fullscreen_window_for_output(&output) {
-                    fullscreen.window.send_frame(
-                        &output,
-                        frame_time,
-                        Some(Duration::ZERO),
-                        |_, _| Some(output.clone()),
-                    );
-                } else {
-                    state.space.elements().for_each(|window| {
-                        window.send_frame(
-                            &output,
-                            frame_time,
-                            Some(Duration::ZERO),
-                            |_, _| Some(output.clone()),
-                        )
-                    });
-                }
-                let layer_map = layer_map_for_output(&output);
-                for layer in layer_map.layers() {
-                    layer.send_frame(
-                        &output,
-                        frame_time,
-                        Some(Duration::ZERO),
-                        |_, _| Some(output.clone()),
-                    );
-                }
-
-                state.space.refresh();
-                state.popups.cleanup();
+                send_frame_callbacks(state, &output, Some(Duration::ZERO));
                 let _ = state.display_handle.flush_clients();
 
                 // Ask for redraw to schedule new frame.

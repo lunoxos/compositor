@@ -1,0 +1,384 @@
+use smithay::{
+    desktop::{
+        PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy, Space,
+        Window, find_popup_root_surface, get_popup_toplevel_coords,
+    },
+    input::{
+        Seat,
+        pointer::{Focus, GrabStartData as PointerGrabStartData},
+    },
+    reexports::{
+        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_server::{
+            Resource,
+            protocol::{wl_output::WlOutput, wl_seat, wl_surface::WlSurface},
+        },
+    },
+    utils::{Logical, Point, Rectangle, Serial},
+    wayland::{
+        compositor::with_states,
+        shell::xdg::{
+            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+            XdgToplevelSurfaceData,
+        },
+    },
+};
+
+use crate::{
+    compositor::Lucompositor,
+    core::window::grabs::{MoveSurfaceGrab, ResizeSurfaceGrab},
+};
+
+impl XdgShellHandler for Lucompositor {
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.xdg_shell_state
+    }
+
+    fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        let (title, app_id) = with_states(surface.wl_surface(), |states| {
+            states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .and_then(|data| data.lock().ok())
+                .map(|attributes| {
+                    (
+                        attributes.title.clone().unwrap_or_default(),
+                        attributes.app_id.clone().unwrap_or_default(),
+                    )
+                })
+                .unwrap_or_default()
+        });
+        self.foreign_toplevel_state
+            .new_toplevel::<Self>(surface.wl_surface().clone(), title, app_id);
+
+        self.map_new_window(surface);
+    }
+
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        self.maximize_window(&surface);
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        self.restore_maximized_window(&surface, None);
+    }
+
+    fn fullscreen_request(
+        &mut self,
+        surface: ToplevelSurface,
+        requested_output: Option<WlOutput>,
+    ) {
+        self.fullscreen_window(&surface, requested_output);
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.leave_fullscreen(&surface);
+    }
+
+    fn minimize_request(&mut self, surface: ToplevelSurface) {
+        self.minimize_window(surface.wl_surface());
+    }
+
+    fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
+        self.unconstrain_popup(&surface);
+        if let Err(error) = self.popups.track_popup(PopupKind::Xdg(surface)) {
+            tracing::warn!(?error, "failed to track xdg popup");
+        }
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.destroy_window(surface.wl_surface());
+    }
+
+    fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {
+        surface.with_pending_state(|state| {
+            let geometry = positioner.get_geometry();
+            state.geometry = geometry;
+            state.positioner = positioner;
+        });
+        self.unconstrain_popup(&surface);
+        surface.send_repositioned(token);
+    }
+
+    fn move_request(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        let Some(seat) = Seat::from_resource(&seat) else {
+            return;
+        };
+
+        let wl_surface = surface.wl_surface();
+
+        if let Some(start_data) = check_grab(&seat, wl_surface, serial) {
+            let Some(pointer) = seat.get_pointer() else {
+                return;
+            };
+            let Some(window) = self.window_for_surface(wl_surface) else {
+                return;
+            };
+            let Some(initial_window_location) = self.space.element_location(&window) else {
+                return;
+            };
+
+            let grab = MoveSurfaceGrab {
+                start_data,
+                window,
+                initial_window_location,
+                started: false,
+            };
+
+            pointer.set_grab(self, grab, serial, Focus::Clear);
+        }
+    }
+
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        seat: wl_seat::WlSeat,
+        serial: Serial,
+        edges: xdg_toplevel::ResizeEdge,
+    ) {
+        let Some(seat) = Seat::from_resource(&seat) else {
+            return;
+        };
+
+        let wl_surface = surface.wl_surface();
+
+        if let Some(start_data) = check_grab(&seat, wl_surface, serial) {
+            let Some(pointer) = seat.get_pointer() else {
+                return;
+            };
+            let Some(window) = self.window_for_surface(wl_surface) else {
+                return;
+            };
+            let Some(initial_window_location) = self.space.element_location(&window) else {
+                return;
+            };
+            let initial_window_size = window.geometry().size;
+
+            surface.with_pending_state(|state| {
+                state.states.set(xdg_toplevel::State::Resizing);
+            });
+
+            surface.send_pending_configure();
+
+            let grab = ResizeSurfaceGrab::start(
+                start_data,
+                window,
+                edges.into(),
+                Rectangle::new(initial_window_location, initial_window_size),
+            );
+
+            pointer.set_grab(self, grab, serial, Focus::Clear);
+        }
+    }
+
+    fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        let Some(seat) = Seat::from_resource(&seat) else {
+            tracing::warn!("ignoring popup grab for an unknown seat");
+            return;
+        };
+
+        let popup_surface = surface.wl_surface().clone();
+        let popup_client = popup_surface.client();
+        let popup = PopupKind::Xdg(surface);
+        let root = match find_popup_root_surface(&popup) {
+            Ok(root) => root,
+            Err(error) => {
+                tracing::warn!(?error, "cannot find the root surface for popup grab");
+                return;
+            }
+        };
+
+        let mut grab = match self.popups.grab_popup(root, popup, &seat, serial) {
+            Ok(grab) => grab,
+            Err(error) => {
+                tracing::warn!(?error, "failed to establish popup grab");
+                return;
+            }
+        };
+
+        let keyboard = seat.get_keyboard();
+        let pointer = seat.get_pointer();
+        let previous_serial = grab.previous_serial().unwrap_or(serial);
+        let previous_pointer_serial = grab.previous_serial().unwrap_or_else(|| grab.serial());
+        if let Some(pointer) = pointer.as_ref() {
+            let foreign_grab = pointer.is_grabbed()
+                && !pointer.has_grab(serial)
+                && !pointer.has_grab(previous_pointer_serial)
+                && pointer
+                    .grab_start_data()
+                    .and_then(|data| data.focus)
+                    .and_then(|(focus, _): (WlSurface, Point<f64, Logical>)| focus.client())
+                    .is_some_and(|holder| Some(&holder) != popup_client.as_ref());
+            if foreign_grab {
+                let _ = grab.ungrab(PopupUngrabStrategy::All);
+                tracing::warn!("rejecting popup grab while pointer is grabbed by another client");
+                return;
+            }
+        }
+
+        if let Some(keyboard) = keyboard.as_ref() {
+            let foreign_grab = keyboard.is_grabbed()
+                && !keyboard.has_grab(serial)
+                && !keyboard.has_grab(previous_serial)
+                && keyboard
+                    .current_focus()
+                    .and_then(|focus: WlSurface| focus.client())
+                    .is_some_and(|holder| Some(&holder) != popup_client.as_ref());
+            if foreign_grab {
+                let _ = grab.ungrab(PopupUngrabStrategy::All);
+                tracing::warn!("rejecting popup grab while keyboard is grabbed by another client");
+                return;
+            }
+        }
+
+        self.popup_grab = Some(grab.clone());
+
+        if let Some(keyboard) = keyboard {
+            if keyboard.is_grabbed()
+                && !keyboard.has_grab(serial)
+                && !keyboard.has_grab(previous_serial)
+            {
+                // A dismissed popup's keyboard grab may remain until another input event.
+                keyboard.unset_grab(self);
+            }
+            keyboard.set_focus(self, grab.current_grab(), serial);
+            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+        }
+
+        if let Some(pointer) = pointer {
+            if pointer.is_grabbed()
+                && !pointer.has_grab(serial)
+                && !pointer.has_grab(previous_pointer_serial)
+            {
+                pointer.unset_grab(
+                    self,
+                    serial,
+                    smithay::backend::input::InputTime::from_millis(0),
+                );
+            }
+            pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+        }
+    }
+}
+
+fn check_grab(
+    seat: &Seat<Lucompositor>,
+    surface: &WlSurface,
+    serial: Serial,
+) -> Option<PointerGrabStartData<Lucompositor>> {
+    let pointer = seat.get_pointer()?;
+
+    // Check that this surface has a click grab.
+    if !pointer.has_grab(serial) {
+        return None;
+    }
+
+    let start_data = pointer.grab_start_data()?;
+
+    let (focus, _) = start_data.focus.as_ref()?;
+    // If the focus was for a different surface, ignore the request.
+    if !focus.id().same_client_as(&surface.id()) {
+        return None;
+    }
+
+    Some(start_data)
+}
+
+/// Should be called on `WlSurface::commit`
+pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: &WlSurface) {
+    // Handle toplevel commits.
+    if let Some(window) = space
+        .elements()
+        .find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface))
+        .cloned()
+    {
+        let initial_configure_sent = with_states(surface, |states| {
+            states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .and_then(|data| data.lock().ok())
+                .is_some_and(|data| data.initial_configure_sent)
+        });
+
+        if !initial_configure_sent {
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.send_configure();
+            }
+        }
+    }
+
+    // Handle popup commits.
+    popups.commit(surface);
+    if let Some(popup) = popups.find_popup(surface) {
+        match popup {
+            PopupKind::Xdg(ref xdg) => {
+                if !xdg.is_initial_configure_sent() {
+                    if let Err(error) = xdg.send_configure() {
+                        tracing::warn!(?error, "failed to send initial popup configure");
+                    }
+                }
+            }
+            PopupKind::InputMethod(ref _input_method) => {}
+        }
+    }
+}
+
+impl Lucompositor {
+    pub(crate) fn popup_grab_targets_other_client(&self, surface: Option<&WlSurface>) -> bool {
+        self.popup_grab
+            .as_ref()
+            .filter(|grab| !grab.has_ended())
+            .is_some_and(|grab| {
+                let grabbed_client = grab.current_grab().and_then(|surface| surface.client());
+                let target_client = surface.and_then(|surface| surface.client());
+                grabbed_client != target_client
+            })
+    }
+
+    pub(crate) fn dismiss_popup_grab(&mut self, serial: Serial) {
+        let Some(mut grab) = self.popup_grab.take() else {
+            return;
+        };
+        if grab.has_ended() {
+            return;
+        }
+
+        let _ = grab.ungrab(PopupUngrabStrategy::All);
+        if let Some(pointer) = self.seat.get_pointer() {
+            let matches_grab = pointer.has_grab(grab.serial())
+                || grab
+                    .previous_serial()
+                    .is_some_and(|serial| pointer.has_grab(serial));
+            if pointer.is_grabbed() && matches_grab {
+                pointer.unset_grab(
+                    self,
+                    serial,
+                    smithay::backend::input::InputTime::from_millis(0),
+                );
+            }
+        }
+    }
+
+    fn unconstrain_popup(&self, popup: &PopupSurface) {
+        let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
+            return;
+        };
+        let Some(window) = self.window_for_surface(&root) else {
+            return;
+        };
+        let Some(window_geo) = self.space.element_geometry(&window) else {
+            return;
+        };
+        let Some(output_geo) = self.output_geometry_for_window(&window) else {
+            return;
+        };
+
+        // The target geometry for the positioner should be relative to its parent's geometry.
+        let mut target = output_geo;
+        target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
+        target.loc -= window_geo.loc;
+
+        popup.with_pending_state(|state| {
+            state.geometry = state.positioner.get_unconstrained_geometry(target);
+        });
+    }
+}

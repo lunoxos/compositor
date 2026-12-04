@@ -1,4 +1,3 @@
-// src/input.rs
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
@@ -8,12 +7,14 @@ use smithay::{
         keyboard::FilterResult,
         pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
     },
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::SERIAL_COUNTER,
-    wayland::shell::xdg::{ToplevelSurface, XdgShellHandler},
+    wayland::shell::xdg::ToplevelSurface,
 };
 
-use crate::{settings::Shortcut, state::Lucompositor};
+use crate::{
+    compositor::{Lucompositor, spawn},
+    core::settings::Shortcut,
+};
 
 impl Lucompositor {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
@@ -25,7 +26,10 @@ impl Lucompositor {
                 let key_state = event.state();
                 let shortcuts = self.settings.shortcuts();
 
-                self.seat.get_keyboard().unwrap().input::<(), _>(
+                let Some(keyboard) = self.seat.get_keyboard() else {
+                    return;
+                };
+                keyboard.input::<(), _>(
                     self,
                     keycode,
                     key_state,
@@ -53,7 +57,7 @@ impl Lucompositor {
 
                         if key_state == KeyState::Pressed && matches_shortcut(shortcuts.terminal) {
                             state.shortcut_keys.insert(keycode);
-                            crate::spawn::spawn_terminal();
+                            spawn::spawn_terminal();
                             return FilterResult::Intercept(());
                         }
 
@@ -91,7 +95,7 @@ impl Lucompositor {
                                 if state.maximized_windows.contains_key(toplevel.wl_surface()) {
                                     state.restore_maximized_window(&toplevel, None);
                                 } else {
-                                    state.maximize_request(toplevel);
+                                    state.maximize_window(&toplevel);
                                 }
                             }
                             return FilterResult::Intercept(());
@@ -103,9 +107,9 @@ impl Lucompositor {
                             state.shortcut_keys.insert(keycode);
                             if let Some(toplevel) = focused_toplevel(state) {
                                 if state.fullscreen_windows.contains_key(toplevel.wl_surface()) {
-                                    XdgShellHandler::unfullscreen_request(state, toplevel);
+                                    state.leave_fullscreen(&toplevel);
                                 } else {
-                                    XdgShellHandler::fullscreen_request(state, toplevel, None);
+                                    state.fullscreen_window(&toplevel, None);
                                 }
                             }
                             return FilterResult::Intercept(());
@@ -126,7 +130,9 @@ impl Lucompositor {
                     return;
                 }
 
-                let pointer = self.seat.get_pointer().unwrap();
+                let Some(pointer) = self.seat.get_pointer() else {
+                    return;
+                };
                 let mut location = pointer.current_location() + event.delta();
                 location.x = location.x.clamp(
                     output_geo.loc.x as f64,
@@ -171,7 +177,9 @@ impl Lucompositor {
 
                 let serial = SERIAL_COUNTER.next_serial();
 
-                let pointer = self.seat.get_pointer().unwrap();
+                let Some(pointer) = self.seat.get_pointer() else {
+                    return;
+                };
 
                 let under = self.surface_under(pos);
 
@@ -187,8 +195,9 @@ impl Lucompositor {
                 pointer.frame(self);
             }
             InputEvent::PointerButton { event, .. } => {
-                let pointer = self.seat.get_pointer().unwrap();
-                let keyboard = self.seat.get_keyboard().unwrap();
+                let Some(pointer) = self.seat.get_pointer() else {
+                    return;
+                };
 
                 let serial = SERIAL_COUNTER.next_serial();
                 let pointer_was_grabbed = pointer.is_grabbed();
@@ -217,7 +226,6 @@ impl Lucompositor {
                 }
 
                 let button = event.button_code();
-
                 let button_state = event.state();
 
                 if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
@@ -226,23 +234,9 @@ impl Lucompositor {
                         .element_under(pointer.current_location())
                         .map(|(w, l)| (w.clone(), l))
                     {
-                        self.space.raise_element(&window, true);
-                        self.dismiss_popup_grab(serial);
-                        keyboard.set_focus(
-                            self,
-                            Some(window.toplevel().unwrap().wl_surface().clone()),
-                            serial,
-                        );
-                        self.space.elements().for_each(|window| {
-                            window.toplevel().unwrap().send_pending_configure();
-                        });
+                        self.focus_window_from_pointer(window, serial);
                     } else {
-                        self.space.elements().for_each(|window| {
-                            window.set_activated(false);
-                            window.toplevel().unwrap().send_pending_configure();
-                        });
-                        self.dismiss_popup_grab(serial);
-                        keyboard.set_focus(self, Option::<WlSurface>::None, serial);
+                        self.clear_window_focus(serial);
                     }
                 };
 
@@ -292,7 +286,9 @@ impl Lucompositor {
                     }
                 }
 
-                let pointer = self.seat.get_pointer().unwrap();
+                let Some(pointer) = self.seat.get_pointer() else {
+                    return;
+                };
                 pointer.axis(self, frame);
                 pointer.frame(self);
             }
@@ -303,10 +299,5 @@ impl Lucompositor {
 
 fn focused_toplevel(state: &Lucompositor) -> Option<ToplevelSurface> {
     let surface = state.seat.get_keyboard()?.current_focus()?;
-    state
-        .xdg_shell_state
-        .toplevel_surfaces()
-        .iter()
-        .find(|toplevel| toplevel.wl_surface() == &surface)
-        .cloned()
+    state.toplevel_for_surface(&surface)
 }

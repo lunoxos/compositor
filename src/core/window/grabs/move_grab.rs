@@ -1,10 +1,8 @@
-// src/grabs/move_grabs.rs
-//! Move grab is the state of a composer during which the client window is being dragged around.
+//! Move grab is the state of a compositor during which a client window is being dragged around.
 //!
-//! eg. Usually whenever a user clicks on the app's titlebar and starts dragging, the compositors
-//! enters a MoveSurfaceGrab state.
+//! Usually whenever a user clicks on an app's titlebar and starts dragging, the compositor
+//! enters a `MoveSurfaceGrab` state.
 
-use crate::Lucompositor;
 use smithay::{
     desktop::Window,
     input::pointer::{
@@ -16,6 +14,8 @@ use smithay::{
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point},
 };
+
+use crate::compositor::Lucompositor;
 
 pub struct MoveSurfaceGrab {
     pub start_data: PointerGrabStartData<Lucompositor>,
@@ -32,7 +32,7 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
         _focus: Option<(WlSurface, Point<f64, Logical>)>,
         event: &MotionEvent,
     ) {
-        // While the grab is active, no client has pointer focus
+        // While the grab is active, no client has pointer focus.
         handle.motion(data, None, event);
 
         let delta = event.location - self.start_data.location;
@@ -46,13 +46,15 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
             self.started = true;
         }
 
-        let toplevel = self.window.toplevel().unwrap();
+        let Some(toplevel) = self.window.toplevel() else {
+            return;
+        };
         if data.maximized_windows.contains_key(toplevel.wl_surface()) {
             if !data.settings.unmaximize_on_drag() {
                 return;
             }
             if let Some(location) =
-                data.restore_maximized_window(&toplevel, Some(self.start_data.location))
+                data.restore_maximized_window(toplevel, Some(self.start_data.location))
             {
                 self.initial_window_location = location;
             }

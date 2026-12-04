@@ -1,4 +1,4 @@
-use crate::state::Lucompositor;
+use crate::compositor::Lucompositor;
 
 pub const REBUILD_REQUEST_EXIT_CODE: i32 = 75;
 

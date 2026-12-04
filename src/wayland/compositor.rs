@@ -1,8 +1,7 @@
-// src/handlers/compositor.rs
-use crate::{Lucompositor, grabs::resize_grab, state::ClientState};
 use smithay::{
-    desktop::{layer_map_for_output, WindowSurfaceType},
     backend::renderer::utils::on_commit_buffer_handler,
+    desktop::{WindowSurfaceType, layer_map_for_output},
+    input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     reexports::wayland_server::{
         Client,
         protocol::{wl_buffer, wl_surface::WlSurface},
@@ -10,12 +9,17 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface,
-            with_states,
+            CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
+            get_parent, is_sync_subsurface, with_states,
         },
-        shm::{ShmHandler, ShmState},
         shell::wlr_layer::LayerSurfaceData,
+        shm::{ShmHandler, ShmState},
     },
+};
+
+use crate::{
+    compositor::{ClientState, Lucompositor},
+    core::window::grabs::resize_grab,
 };
 
 use super::xdg_shell;
@@ -26,7 +30,10 @@ impl CompositorHandler for Lucompositor {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        &client.get_data::<ClientState>().unwrap().compositor_state
+        &client
+            .get_data::<ClientState>()
+            .expect("Wayland client missing ClientState")
+            .compositor_state
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -36,11 +43,7 @@ impl CompositorHandler for Lucompositor {
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
-            if let Some(window) = self
-                .space
-                .elements()
-                .find(|w| w.toplevel().unwrap().wl_surface() == &root)
-            {
+            if let Some(window) = self.window_for_surface(&root) {
                 window.on_commit();
             }
         };
@@ -48,6 +51,30 @@ impl CompositorHandler for Lucompositor {
         xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
         self.sync_toplevel_metadata(surface);
         resize_grab::handle_commit(&mut self.space, surface);
+
+        if matches!(
+            &self.cursor_status,
+            CursorImageStatus::Surface(cursor_surface) if cursor_surface == surface
+        ) {
+            with_states(surface, |states| {
+                let Some(mut cursor_attrs) = states
+                    .data_map
+                    .get::<CursorImageSurfaceData>()
+                    .and_then(|attrs| attrs.lock().ok())
+                else {
+                    return;
+                };
+                let buffer_delta = states
+                    .cached_state
+                    .get::<SurfaceAttributes>()
+                    .current()
+                    .buffer_delta
+                    .take();
+                if let Some(buffer_delta) = buffer_delta {
+                    cursor_attrs.hotspot -= buffer_delta;
+                }
+            });
+        }
 
         // Handle layer surface commits and send the initial configure after the first commit.
         for output in self.space.outputs() {
@@ -61,10 +88,8 @@ impl CompositorHandler for Lucompositor {
                     states
                         .data_map
                         .get::<LayerSurfaceData>()
-                        .unwrap()
-                        .lock()
-                        .unwrap()
-                        .initial_configure_sent
+                        .and_then(|data| data.lock().ok())
+                        .is_some_and(|data| data.initial_configure_sent)
                 });
                 if !initial_configure_sent {
                     if let Some(layer) =

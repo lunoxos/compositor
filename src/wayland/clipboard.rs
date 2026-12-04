@@ -9,7 +9,7 @@ use smithay::reexports::calloop::{
     timer::{TimeoutAction, Timer},
 };
 
-use crate::Lucompositor;
+use crate::compositor::Lucompositor;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);

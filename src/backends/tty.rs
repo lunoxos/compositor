@@ -15,20 +15,20 @@ use smithay::{
         },
         egl::{EGLContext, EGLDisplay, context::ContextPriority},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{
-            element::surface::WaylandSurfaceRenderElement,
-            gles::GlesRenderer,
-        },
+        renderer::{element::surface::WaylandSurfaceRenderElement, gles::GlesRenderer},
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, primary_gpu},
     },
     desktop::{
-        Window, layer_map_for_output,
+        Window,
         space::{SpaceRenderElements, space_render_elements},
     },
     output::{Mode as WlMode, Output, PhysicalProperties, Scale},
     reexports::{
-        calloop::{EventLoop, timer::{TimeoutAction, Timer}},
+        calloop::{
+            EventLoop,
+            timer::{TimeoutAction, Timer},
+        },
         drm::control::ModeTypeFlags,
         rustix::fs::OFlags,
         wayland_server::backend::GlobalId,
@@ -36,12 +36,19 @@ use smithay::{
     utils::DeviceFd,
 };
 
-use crate::Lucompositor;
+use crate::{
+    compositor::Lucompositor,
+    frames::{
+        RepaintOutcome,
+        cursor::{CursorRenderElement, render_cursor_elements},
+        frame_clear_color, post_repaint, send_frame_callbacks,
+    },
+};
 
 smithay::backend::renderer::element::render_elements! {
     TtyRenderElement<=GlesRenderer>;
     Space=SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
-    Cursor=crate::cursor::CursorRenderElement<GlesRenderer>,
+    Cursor=CursorRenderElement<GlesRenderer>,
 }
 
 impl std::fmt::Debug for TtyRenderElement {
@@ -69,22 +76,6 @@ struct TtyRuntime {
     fallback_color: [f32; 4],
     frame_in_flight: bool,
     session_active: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RepaintOutcome {
-    Submitted,
-    NoDamage,
-    Failed,
-}
-
-fn post_repaint(outcome: RepaintOutcome, send_frame_callbacks: impl FnOnce()) {
-    if matches!(
-        outcome,
-        RepaintOutcome::Submitted | RepaintOutcome::NoDamage
-    ) {
-        send_frame_callbacks();
-    }
 }
 
 pub fn init_tty(
@@ -331,7 +322,9 @@ pub fn init_tty(
             let mut runtime = runtime.borrow_mut();
             if runtime.session_active && !runtime.frame_in_flight {
                 let outcome = render_frame(state, &mut runtime);
-                post_repaint(outcome, || send_frame_callbacks(state, &runtime.output));
+                post_repaint(outcome, || {
+                    send_frame_callbacks(state, &runtime.output, Some(Duration::from_secs(1)));
+                });
             }
             if let Err(error) = state.display_handle.flush_clients() {
                 tracing::warn!(?error, "failed to flush Wayland clients");
@@ -349,11 +342,7 @@ fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) -> RepaintOu
     let render_spaces = fullscreen_space
         .as_ref()
         .map_or_else(|| vec![&state.space], |space| vec![space]);
-    let clear_color = if fullscreen_space.is_some() {
-        [0.0, 0.0, 0.0, 1.0]
-    } else {
-        runtime.fallback_color
-    };
+    let clear_color = frame_clear_color(fullscreen_space.is_some(), runtime.fallback_color);
     let mut elements = match space_render_elements::<_, Window, _>(
         &mut runtime.renderer,
         render_spaces,
@@ -370,20 +359,21 @@ fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) -> RepaintOu
         }
     };
 
-    let pointer_location = state.seat.get_pointer().unwrap().current_location();
     let Some(output_geometry) = state.space.output_geometry(&runtime.output) else {
         tracing::warn!("DRM output is not mapped in the compositor space");
         return RepaintOutcome::Failed;
     };
-    match crate::cursor::render_cursor_elements(
-        &mut runtime.renderer,
-        &state.cursor_status,
-        pointer_location - output_geometry.loc.to_f64(),
-        runtime.output.current_scale().fractional_scale(),
-        &state.cursor_buffer,
-    ) {
-        Ok(cursor_elements) => elements.extend(cursor_elements.into_iter().map(TtyRenderElement::from)),
-        Err(error) => tracing::warn!(?error, "failed to render cursor"),
+    if let Some(pointer) = state.seat.get_pointer() {
+        match render_cursor_elements(
+            &mut runtime.renderer,
+            &state.cursor_status,
+            pointer.current_location() - output_geometry.loc.to_f64(),
+            runtime.output.current_scale().fractional_scale(),
+            &state.cursor_buffer,
+        ) {
+            Ok(cursor_elements) => elements.extend(cursor_elements.into_iter().map(TtyRenderElement::from)),
+            Err(error) => tracing::warn!(?error, "failed to render cursor"),
+        }
     }
 
     match runtime.drm_output.render_frame(
@@ -406,57 +396,4 @@ fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) -> RepaintOu
         }
     }
     RepaintOutcome::Submitted
-}
-
-fn send_frame_callbacks(state: &mut Lucompositor, output: &Output) {
-    let frame_time = state.start_time.elapsed();
-    if let Some(fullscreen) = state.fullscreen_window_for_output(output) {
-        fullscreen.window.send_frame(
-            output,
-            frame_time,
-            Some(Duration::from_secs(1)),
-            |_, _| Some(output.clone()),
-        );
-    } else {
-        state.space.elements().for_each(|window| {
-            window.send_frame(
-                output,
-                frame_time,
-                Some(Duration::from_secs(1)),
-                |_, _| Some(output.clone()),
-            )
-        });
-    }
-    let layer_map = layer_map_for_output(output);
-    for layer in layer_map.layers() {
-        layer.send_frame(
-            output,
-            frame_time,
-            Some(Duration::from_secs(1)),
-            |_, _| Some(output.clone()),
-        );
-    }
-    state.space.refresh();
-    state.popups.cleanup();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{RepaintOutcome, post_repaint};
-
-    #[test]
-    fn successful_repaint_sends_frame_callbacks_even_without_damage() {
-        for outcome in [RepaintOutcome::Submitted, RepaintOutcome::NoDamage] {
-            let mut callbacks_sent = false;
-            post_repaint(outcome, || callbacks_sent = true);
-            assert!(callbacks_sent, "callbacks not sent for {outcome:?}");
-        }
-    }
-
-    #[test]
-    fn failed_repaint_does_not_send_frame_callbacks() {
-        let mut callbacks_sent = false;
-        post_repaint(RepaintOutcome::Failed, || callbacks_sent = true);
-        assert!(!callbacks_sent);
-    }
 }

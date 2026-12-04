@@ -1,5 +1,3 @@
-// src/spawn.rs
-
 use std::process::{Command, ExitStatus};
 
 /// Spawn a terminal client under the compositor.

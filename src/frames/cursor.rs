@@ -100,7 +100,7 @@ where
                 states
                     .data_map
                     .get::<CursorImageSurfaceData>()
-                    .map(|data| data.lock().unwrap().hotspot)
+                    .and_then(|data| data.lock().ok().map(|guard| guard.hotspot))
             })
             .unwrap_or_default();
             let location: Point<i32, Physical> =

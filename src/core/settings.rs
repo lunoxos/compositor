@@ -1,4 +1,4 @@
-use gio::{prelude::SettingsExt, Settings, SettingsSchemaSource};
+use gio::{Settings, SettingsSchemaSource, prelude::SettingsExt};
 use smithay::input::keyboard::{Keysym, xkb};
 use std::{error::Error, io};
 
@@ -91,7 +91,7 @@ impl ShortcutBindings {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct OutputModeSettings {
+pub struct OutputModeSettings {
     pub width: u32,
     pub height: u32,
     pub refresh_rate: u32,
@@ -126,6 +126,8 @@ impl CompositorSettings {
 
         let settings = Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
         let shortcuts = ShortcutBindings::from_settings(&settings)?;
+        parse_hex_color(&settings.string("fallback-color"))?;
+        validate_output_scale(settings.double("output-scale"))?;
 
         Ok(Self {
             settings,
@@ -154,7 +156,8 @@ impl CompositorSettings {
     }
 
     pub fn output_scale(&self) -> f64 {
-        self.settings.double("output-scale")
+        let scale = self.settings.double("output-scale");
+        validate_output_scale(scale).unwrap_or(1.0)
     }
 
     pub fn fallback_color(&self) -> Result<[f32; 4], io::Error> {
@@ -244,6 +247,16 @@ fn invalid_shortcut(name: &str, value: &str, reason: &str) -> io::Error {
     )
 }
 
+fn validate_output_scale(scale: f64) -> Result<f64, io::Error> {
+    if !scale.is_finite() || !(0.5..=4.0).contains(&scale) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("output-scale must be between 0.5 and 4.0, got {scale}"),
+        ));
+    }
+    Ok(scale)
+}
+
 fn parse_hex_color(value: &str) -> Result<[f32; 4], io::Error> {
     let bytes = value.as_bytes();
     if bytes.len() != 7
@@ -273,7 +286,8 @@ fn parse_hex_color(value: &str) -> Result<[f32; 4], io::Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        OutputModeSettings, Shortcut, parse_hex_color, parse_shortcut, validate_shortcuts,
+        OutputModeSettings, parse_hex_color, parse_shortcut, validate_output_scale,
+        validate_shortcuts,
     };
     use smithay::input::keyboard::Keysym;
 
@@ -354,5 +368,26 @@ mod tests {
             ])
             .is_ok()
         );
+    }
+
+    #[test]
+    fn parses_multi_modifier_shortcuts_and_rejects_duplicates() {
+        let shortcut = parse_shortcut("test-shortcut", "<Super><Shift>q")
+            .unwrap()
+            .unwrap();
+
+        assert!(shortcut.matches(Keysym::Q, true, false, false, true));
+        assert!(!shortcut.matches(Keysym::q, true, false, false, false));
+        assert!(parse_shortcut("test-shortcut", "<Super><Super>q").is_err());
+        assert!(parse_shortcut("test-shortcut", "<Super>q<Shift>").is_err());
+    }
+
+    #[test]
+    fn validates_output_scale_range() {
+        assert_eq!(validate_output_scale(1.0).unwrap(), 1.0);
+        assert_eq!(validate_output_scale(2.5).unwrap(), 2.5);
+        assert!(validate_output_scale(0.0).is_err());
+        assert!(validate_output_scale(4.5).is_err());
+        assert!(validate_output_scale(f64::NAN).is_err());
     }
 }

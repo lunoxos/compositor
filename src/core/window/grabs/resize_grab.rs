@@ -1,10 +1,10 @@
-// src/grabs/resize_grabs.rs
-//! Resize grab is the state of a composer during which the client window is being resized.
+//! Resize grab is the state of a compositor during which a client window is being resized.
 //!
-//! eg. Usually whenever a user clicks on the app's border and starts dragging, the compositors
-//! enters a ResizeSurfaceGrab state.
+//! Usually whenever a user clicks on an app's border and starts dragging, the compositor
+//! enters a `ResizeSurfaceGrab` state.
 
-use crate::Lucompositor;
+use std::cell::RefCell;
+
 use smithay::{
     desktop::{Space, Window},
     input::pointer::{
@@ -14,12 +14,14 @@ use smithay::{
         PointerInnerHandle, RelativeMotionEvent,
     },
     reexports::{
-        wayland_protocols::xdg::shell::server::xdg_toplevel, wayland_server::protocol::wl_surface::WlSurface,
+        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::{Logical, Point, Rectangle, Size},
     wayland::{compositor, shell::xdg::SurfaceCachedState},
 };
-use std::cell::RefCell;
+
+use crate::compositor::Lucompositor;
 
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -40,7 +42,7 @@ bitflags::bitflags! {
 impl From<xdg_toplevel::ResizeEdge> for ResizeEdge {
     #[inline]
     fn from(x: xdg_toplevel::ResizeEdge) -> Self {
-        Self::from_bits(x as u32).unwrap()
+        Self::from_bits(x as u32).unwrap_or(Self::empty())
     }
 }
 
@@ -63,9 +65,11 @@ impl ResizeSurfaceGrab {
     ) -> Self {
         let initial_rect = initial_window_rect;
 
-        ResizeSurfaceState::with(window.toplevel().unwrap().wl_surface(), |state| {
-            *state = ResizeSurfaceState::Resizing { edges, initial_rect };
-        });
+        if let Some(toplevel) = window.toplevel() {
+            ResizeSurfaceState::with(toplevel.wl_surface(), |state| {
+                *state = ResizeSurfaceState::Resizing { edges, initial_rect };
+            });
+        }
 
         Self {
             start_data,
@@ -85,49 +89,27 @@ impl PointerGrab<Lucompositor> for ResizeSurfaceGrab {
         _focus: Option<(WlSurface, Point<f64, Logical>)>,
         event: &MotionEvent,
     ) {
-        // While the grab is active, no client has pointer focus
+        // While the grab is active, no client has pointer focus.
         handle.motion(data, None, event);
 
-        let mut delta = event.location - self.start_data.location;
+        let delta = event.location - self.start_data.location;
+        let Some(xdg) = self.window.toplevel() else {
+            return;
+        };
+        let (min_size, max_size) = compositor::with_states(xdg.wl_surface(), |states| {
+            let mut guard = states.cached_state.get::<SurfaceCachedState>();
+            let data = guard.current();
+            (data.min_size, data.max_size)
+        });
 
-        let mut new_window_width = self.initial_rect.size.w;
-        let mut new_window_height = self.initial_rect.size.h;
+        self.last_window_size = compute_resized_size(
+            self.initial_rect.size,
+            delta,
+            self.edges,
+            min_size,
+            max_size,
+        );
 
-        if self.edges.intersects(ResizeEdge::LEFT | ResizeEdge::RIGHT) {
-            if self.edges.intersects(ResizeEdge::LEFT) {
-                delta.x = -delta.x;
-            }
-
-            new_window_width = (self.initial_rect.size.w as f64 + delta.x) as i32;
-        }
-
-        if self.edges.intersects(ResizeEdge::TOP | ResizeEdge::BOTTOM) {
-            if self.edges.intersects(ResizeEdge::TOP) {
-                delta.y = -delta.y;
-            }
-
-            new_window_height = (self.initial_rect.size.h as f64 + delta.y) as i32;
-        }
-
-        let (min_size, max_size) =
-            compositor::with_states(self.window.toplevel().unwrap().wl_surface(), |states| {
-                let mut guard = states.cached_state.get::<SurfaceCachedState>();
-                let data = guard.current();
-                (data.min_size, data.max_size)
-            });
-
-        let min_width = min_size.w.max(1);
-        let min_height = min_size.h.max(1);
-
-        let max_width = if max_size.w == 0 { i32::MAX } else { max_size.w };
-        let max_height = if max_size.h == 0 { i32::MAX } else { max_size.h };
-
-        self.last_window_size = Size::from((
-            new_window_width.max(min_width).min(max_width),
-            new_window_height.max(min_height).min(max_height),
-        ));
-
-        let xdg = self.window.toplevel().unwrap();
         xdg.with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::Resizing);
             state.size = Some(self.last_window_size);
@@ -162,20 +144,21 @@ impl PointerGrab<Lucompositor> for ResizeSurfaceGrab {
             // No more buttons are pressed, release the grab.
             handle.unset_grab(self, data, event.serial, event.time, true);
 
-            let xdg = self.window.toplevel().unwrap();
-            xdg.with_pending_state(|state| {
-                state.states.unset(xdg_toplevel::State::Resizing);
-                state.size = Some(self.last_window_size);
-            });
+            if let Some(xdg) = self.window.toplevel() {
+                xdg.with_pending_state(|state| {
+                    state.states.unset(xdg_toplevel::State::Resizing);
+                    state.size = Some(self.last_window_size);
+                });
 
-            xdg.send_pending_configure();
+                xdg.send_pending_configure();
 
-            ResizeSurfaceState::with(xdg.wl_surface(), |state| {
-                *state = ResizeSurfaceState::WaitingForLastCommit {
-                    edges: self.edges,
-                    initial_rect: self.initial_rect,
-                };
-            });
+                ResizeSurfaceState::with(xdg.wl_surface(), |state| {
+                    *state = ResizeSurfaceState::WaitingForLastCommit {
+                        edges: self.edges,
+                        initial_rect: self.initial_rect,
+                    };
+                });
+            }
         }
     }
 
@@ -299,7 +282,10 @@ impl ResizeSurfaceState {
     {
         compositor::with_states(surface, |states| {
             states.data_map.insert_if_missing(RefCell::<Self>::default);
-            let state = states.data_map.get::<RefCell<Self>>().unwrap();
+            let state = states
+                .data_map
+                .get::<RefCell<Self>>()
+                .expect("ResizeSurfaceState was just inserted");
 
             cb(&mut state.borrow_mut())
         })
@@ -323,7 +309,7 @@ impl ResizeSurfaceState {
 pub fn handle_commit(space: &mut Space<Window>, surface: &WlSurface) -> Option<()> {
     let window = space
         .elements()
-        .find(|w| w.toplevel().unwrap().wl_surface() == surface)
+        .find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface))
         .cloned()?;
 
     let mut window_loc = space.element_location(&window)?;
@@ -332,20 +318,8 @@ pub fn handle_commit(space: &mut Space<Window>, surface: &WlSurface) -> Option<(
     let new_loc: Point<Option<i32>, Logical> = ResizeSurfaceState::with(surface, |state| {
         state
             .commit()
-            .and_then(|(edges, initial_rect)| {
-                // If the window is being resized by top or left, its location must be adjusted
-                // accordingly.
-                edges.intersects(ResizeEdge::TOP_LEFT).then(|| {
-                    let new_x = edges
-                        .intersects(ResizeEdge::LEFT)
-                        .then_some(initial_rect.loc.x + (initial_rect.size.w - geometry.size.w));
-
-                    let new_y = edges
-                        .intersects(ResizeEdge::TOP)
-                        .then_some(initial_rect.loc.y + (initial_rect.size.h - geometry.size.h));
-
-                    (new_x, new_y).into()
-                })
+            .map(|(edges, initial_rect)| {
+                compute_resized_location(edges, initial_rect, geometry.size)
             })
             .unwrap_or_default()
     });
@@ -363,4 +337,103 @@ pub fn handle_commit(space: &mut Space<Window>, surface: &WlSurface) -> Option<(
     }
 
     Some(())
+}
+
+fn compute_resized_size(
+    initial_size: Size<i32, Logical>,
+    mut delta: Point<f64, Logical>,
+    edges: ResizeEdge,
+    min_size: Size<i32, Logical>,
+    max_size: Size<i32, Logical>,
+) -> Size<i32, Logical> {
+    let mut new_width = initial_size.w;
+    let mut new_height = initial_size.h;
+
+    if edges.intersects(ResizeEdge::LEFT | ResizeEdge::RIGHT) {
+        if edges.intersects(ResizeEdge::LEFT) {
+            delta.x = -delta.x;
+        }
+        new_width = (initial_size.w as f64 + delta.x) as i32;
+    }
+
+    if edges.intersects(ResizeEdge::TOP | ResizeEdge::BOTTOM) {
+        if edges.intersects(ResizeEdge::TOP) {
+            delta.y = -delta.y;
+        }
+        new_height = (initial_size.h as f64 + delta.y) as i32;
+    }
+
+    let min_width = min_size.w.max(1);
+    let min_height = min_size.h.max(1);
+    let max_width = if max_size.w == 0 { i32::MAX } else { max_size.w };
+    let max_height = if max_size.h == 0 { i32::MAX } else { max_size.h };
+
+    Size::from((
+        new_width.clamp(min_width, max_width),
+        new_height.clamp(min_height, max_height),
+    ))
+}
+
+fn compute_resized_location(
+    edges: ResizeEdge,
+    initial_rect: Rectangle<i32, Logical>,
+    current_size: Size<i32, Logical>,
+) -> Point<Option<i32>, Logical> {
+    if !edges.intersects(ResizeEdge::TOP_LEFT) {
+        return Point::default();
+    }
+
+    let new_x = edges
+        .intersects(ResizeEdge::LEFT)
+        .then_some(initial_rect.loc.x + (initial_rect.size.w - current_size.w));
+    let new_y = edges
+        .intersects(ResizeEdge::TOP)
+        .then_some(initial_rect.loc.y + (initial_rect.size.h - current_size.h));
+
+    (new_x, new_y).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ResizeEdge, ResizeSurfaceState, compute_resized_location, compute_resized_size,
+    };
+    use smithay::utils::{Point, Rectangle, Size};
+
+    #[test]
+    fn resizes_and_clamps_within_min_and_max_bounds() {
+        let size = compute_resized_size(
+            Size::from((400, 300)),
+            Point::from((-350.0, 500.0)),
+            ResizeEdge::BOTTOM_RIGHT,
+            Size::from((200, 150)),
+            Size::from((600, 500)),
+        );
+        assert_eq!(size, Size::from((200, 500)));
+    }
+
+    #[test]
+    fn adjusts_location_only_when_top_or_left_edges_resize() {
+        let initial_rect = Rectangle::new((100, 200).into(), (400, 300).into());
+        assert_eq!(
+            compute_resized_location(ResizeEdge::TOP_LEFT, initial_rect, (350, 250).into()),
+            Point::from((Some(150), Some(250)))
+        );
+        assert_eq!(
+            compute_resized_location(ResizeEdge::BOTTOM_RIGHT, initial_rect, (500, 400).into()),
+            Point::from((None, None))
+        );
+    }
+
+    #[test]
+    fn resize_surface_state_resets_after_waiting_for_last_commit() {
+        let initial_rect = Rectangle::new((10, 20).into(), (300, 200).into());
+        let mut state = ResizeSurfaceState::WaitingForLastCommit {
+            edges: ResizeEdge::LEFT,
+            initial_rect,
+        };
+        assert_eq!(state.commit(), Some((ResizeEdge::LEFT, initial_rect)));
+        assert_eq!(state, ResizeSurfaceState::Idle);
+        assert_eq!(state.commit(), None);
+    }
 }

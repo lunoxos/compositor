@@ -1,4 +1,3 @@
-// src/grabs/mod.rs
 pub mod move_grab;
 pub use move_grab::MoveSurfaceGrab;
 

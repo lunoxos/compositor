@@ -1,30 +1,35 @@
-// src/handlers/mod.rs
-mod compositor;
-mod layer_shell;
-mod xdg_shell;
+pub mod clipboard;
+pub mod compositor;
+pub mod foreign_toplevel;
+pub mod layer_shell;
+pub mod xdg_shell;
 
-use crate::Lucompositor;
-
-//
-// Wl Seat
-//
-
-use smithay::input::dnd::{DnDGrab, DndGrabHandler, GrabType, Source};
-use smithay::input::pointer::Focus;
-use smithay::input::{Seat, SeatHandler, SeatState};
-use smithay::reexports::wayland_server::Resource;
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::Serial;
-use smithay::wayland::output::OutputHandler;
-use smithay::wayland::pointer_constraints::PointerConstraintsHandler;
-use smithay::wayland::selection::primary_selection::{
-    PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
-};
-use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
-use smithay::wayland::selection::data_device::{
-    DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
-};
 use std::{fs::File, io::Write, os::fd::OwnedFd};
+
+use smithay::{
+    input::{
+        Seat, SeatHandler, SeatState,
+        dnd::{DnDGrab, DndGrabHandler, GrabType, Source},
+        pointer::Focus,
+    },
+    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    utils::Serial,
+    wayland::{
+        output::OutputHandler,
+        pointer_constraints::PointerConstraintsHandler,
+        selection::{
+            SelectionHandler, SelectionSource, SelectionTarget,
+            data_device::{
+                DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
+            },
+            primary_selection::{
+                PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
+            },
+        },
+    },
+};
+
+use crate::compositor::Lucompositor;
 
 impl SeatHandler for Lucompositor {
     type KeyboardFocus = WlSurface;
@@ -53,10 +58,6 @@ impl SeatHandler for Lucompositor {
 
 impl PointerConstraintsHandler for Lucompositor {}
 
-//
-// Wl Data Device
-//
-
 impl SelectionHandler for Lucompositor {
     type SelectionUserData = String;
 
@@ -71,14 +72,12 @@ impl SelectionHandler for Lucompositor {
         }
 
         self.clipboard_capture = None;
-        self.pending_clipboard_mime = source
-            .as_ref()
-            .and_then(|source| {
-                source
-                    .mime_types()
-                    .into_iter()
-                    .find(|mime_type| mime_type.starts_with("text/plain"))
-            });
+        self.pending_clipboard_mime = source.as_ref().and_then(|source| {
+            source
+                .mime_types()
+                .into_iter()
+                .find(|mime_type| mime_type.starts_with("text/plain"))
+        });
 
         if self.pending_clipboard_mime.is_none() && source.is_some() {
             tracing::warn!("clipboard source has no supported text/plain MIME type");
@@ -139,10 +138,15 @@ impl WaylandDndGrabHandler for Lucompositor {
     ) {
         match type_ {
             GrabType::Pointer => {
-                let ptr = seat.get_pointer().unwrap();
-                let start_data = ptr.grab_start_data().unwrap();
+                let Some(ptr) = seat.get_pointer() else {
+                    source.cancel();
+                    return;
+                };
+                let Some(start_data) = ptr.grab_start_data() else {
+                    source.cancel();
+                    return;
+                };
 
-                // create a dnd grab to start the operation
                 let grab = DnDGrab::new_pointer(&self.display_handle, start_data, source, seat);
                 ptr.set_grab(self, grab, serial, Focus::Keep);
             }
@@ -153,10 +157,6 @@ impl WaylandDndGrabHandler for Lucompositor {
         }
     }
 }
-
-//
-// Wl Output & Xdg Output
-//
 
 impl OutputHandler for Lucompositor {}
 
