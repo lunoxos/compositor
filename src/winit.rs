@@ -10,7 +10,7 @@ use smithay::{
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::calloop::EventLoop,
-    utils::{Rectangle, Transform},
+    utils::Transform,
     desktop::layer_map_for_output,
 };
 
@@ -49,29 +49,21 @@ pub fn init_winit(
     event_loop.handle().insert_source(winit, move |event, _, state| {
         match event {
             WinitEvent::Resized { size, .. } => {
-                output.change_current_state(
-                    Some(Mode {
-                        size,
-                        refresh: 60_000,
-                    }),
-                    None,
-                    None,
-                    None,
-                );
+                let mode = Mode {
+                    size,
+                    refresh: 60_000,
+                };
+                state.space.map_output(&output, (0, 0));
+                output.change_current_state(Some(mode), None, None, None);
+                output.set_preferred(mode);
                 let mut layer_map = layer_map_for_output(&output);
                 layer_map.arrange();
-                for layer in layer_map.layers() {
-                    layer.layer_surface().send_configure();
-                }
             }
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => {
-                let size = backend.window_size();
-                let damage = Rectangle::from_size(size);
-
-                {
+                let damage = {
                     let (renderer, mut framebuffer) = backend.bind().unwrap();
-                    smithay::desktop::space::render_output::<
+                    let result = smithay::desktop::space::render_output::<
                         _,
                         WaylandSurfaceRenderElement<GlesRenderer>,
                         _,
@@ -88,17 +80,30 @@ pub fn init_winit(
                         fallback_color,
                     )
                     .unwrap();
+                    result.damage.cloned()
+                };
+                if let Some(damage) = damage.as_deref() {
+                    backend.submit(Some(damage)).unwrap();
                 }
-                backend.submit(Some(&[damage])).unwrap();
 
+                let frame_time = state.start_time.elapsed();
                 state.space.elements().for_each(|window| {
                     window.send_frame(
                         &output,
-                        state.start_time.elapsed(),
+                        frame_time,
                         Some(Duration::ZERO),
                         |_, _| Some(output.clone()),
                     )
                 });
+                let layer_map = layer_map_for_output(&output);
+                for layer in layer_map.layers() {
+                    layer.send_frame(
+                        &output,
+                        frame_time,
+                        Some(Duration::ZERO),
+                        |_, _| Some(output.clone()),
+                    );
+                }
 
                 state.space.refresh();
                 state.popups.cleanup();
