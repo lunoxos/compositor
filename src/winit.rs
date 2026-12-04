@@ -42,6 +42,7 @@ pub fn init_winit(
     output.set_preferred(mode);
 
     state.space.map_output(&output, (0, 0));
+    let fallback_color = state.settings.fallback_color()?;
 
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
 
@@ -84,7 +85,7 @@ pub fn init_winit(
                         [&state.space],
                         &[],
                         &mut damage_tracker,
-                        [0.0, 0.0, 0.0, 1.0],
+                        fallback_color,
                     )
                     .unwrap();
                 }

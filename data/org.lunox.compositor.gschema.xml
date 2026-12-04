@@ -9,5 +9,9 @@
       <default>true</default>
       <summary>Restore maximized windows when dragging them</summary>
     </key>
+    <key name="fallback-color" type="s">
+      <default>'#000000'</default>
+      <summary>Output color shown where no surface is drawn</summary>
+    </key>
   </schema>
 </schemalist>
