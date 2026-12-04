@@ -1,3 +1,4 @@
+// src/handlers/xdg_shell.rs
 use smithay::{
     desktop::{PopupKind, PopupManager, Space, Window, find_popup_root_surface, get_popup_toplevel_coords},
     input::{
@@ -21,6 +22,8 @@ use smithay::{
     },
 };
 
+use smithay::utils::SERIAL_COUNTER;
+
 use crate::{
     Lucompositor,
     grabs::{MoveSurfaceGrab, ResizeSurfaceGrab},
@@ -39,6 +42,37 @@ impl XdgShellHandler for Lucompositor {
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
         self.unconstrain_popup(&surface);
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        let wl_surface = surface.wl_surface();
+
+        // Find the window in Space that owns this surface
+        let window = self
+            .space
+            .elements()
+            .find(|w| {
+                w.toplevel()
+                    .map(|t| t.wl_surface() == wl_surface)
+                    .unwrap_or(false)
+            })
+            .cloned();
+
+        if let Some(window) = window {
+            self.space.unmap_elem(&window);
+        }
+
+        // Reassign keyboard focus to the topmost remaining window, or clear it
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        let keyboard = self.seat.get_keyboard().unwrap();
+
+        if let Some(next_window) = self.space.elements().last().cloned() {
+            next_window.set_activated(true);
+            next_window.toplevel().unwrap().send_pending_configure();
+            keyboard.set_focus(self, Some(next_window.toplevel().unwrap().wl_surface().clone()), serial);
+        } else {
+            keyboard.set_focus(self, Option::<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>::None, serial);
+        }
     }
 
     fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {

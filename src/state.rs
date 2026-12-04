@@ -1,3 +1,4 @@
+// src/state.rs
 use std::{collections::HashSet, ffi::OsString, sync::Arc};
 
 use smithay::{

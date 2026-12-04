@@ -1,3 +1,4 @@
+// src/handlers/mod.rs
 mod compositor;
 mod xdg_shell;
 

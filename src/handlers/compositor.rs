@@ -1,3 +1,4 @@
+// src/handlers/compositor.rs
 use crate::{Lucompositor, grabs::resize_grab, state::ClientState};
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
