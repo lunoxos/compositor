@@ -99,6 +99,15 @@ pub fn init_winit(
                     tracing::warn!("Winit output is not mapped in the compositor space");
                     return;
                 };
+                let fullscreen_space = state.fullscreen_space_for_output(&output);
+                let render_spaces = fullscreen_space
+                    .as_ref()
+                    .map_or_else(|| vec![&state.space], |space| vec![space]);
+                let clear_color = if fullscreen_space.is_some() {
+                    [0.0, 0.0, 0.0, 1.0]
+                } else {
+                    fallback_color
+                };
                 let damage = {
                     let (renderer, mut framebuffer) = backend.bind().unwrap();
                     let cursor_elements = match crate::cursor::render_cursor_elements(
@@ -125,10 +134,10 @@ pub fn init_winit(
                         &mut framebuffer,
                         1.0,
                         0,
-                        [&state.space],
+                        render_spaces,
                         &cursor_elements,
                         &mut damage_tracker,
-                        fallback_color,
+                        clear_color,
                     )
                     .unwrap();
                     result.damage.cloned()
@@ -138,14 +147,23 @@ pub fn init_winit(
                 }
 
                 let frame_time = state.start_time.elapsed();
-                state.space.elements().for_each(|window| {
-                    window.send_frame(
+                if let Some(fullscreen) = state.fullscreen_window_for_output(&output) {
+                    fullscreen.window.send_frame(
                         &output,
                         frame_time,
                         Some(Duration::ZERO),
                         |_, _| Some(output.clone()),
-                    )
-                });
+                    );
+                } else {
+                    state.space.elements().for_each(|window| {
+                        window.send_frame(
+                            &output,
+                            frame_time,
+                            Some(Duration::ZERO),
+                            |_, _| Some(output.clone()),
+                        )
+                    });
+                }
                 let layer_map = layer_map_for_output(&output);
                 for layer in layer_map.layers() {
                     layer.send_frame(

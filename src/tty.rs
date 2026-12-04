@@ -345,9 +345,18 @@ pub fn init_tty(
 }
 
 fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) -> RepaintOutcome {
+    let fullscreen_space = state.fullscreen_space_for_output(&runtime.output);
+    let render_spaces = fullscreen_space
+        .as_ref()
+        .map_or_else(|| vec![&state.space], |space| vec![space]);
+    let clear_color = if fullscreen_space.is_some() {
+        [0.0, 0.0, 0.0, 1.0]
+    } else {
+        runtime.fallback_color
+    };
     let mut elements = match space_render_elements::<_, Window, _>(
         &mut runtime.renderer,
-        [&state.space],
+        render_spaces,
         &runtime.output,
         1.0,
     ) {
@@ -380,7 +389,7 @@ fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) -> RepaintOu
     match runtime.drm_output.render_frame(
         &mut runtime.renderer,
         &elements,
-        runtime.fallback_color,
+        clear_color,
         FrameFlags::DEFAULT,
     ) {
         Ok(result) if !result.is_empty => match runtime.drm_output.queue_frame(()) {
@@ -401,14 +410,23 @@ fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) -> RepaintOu
 
 fn send_frame_callbacks(state: &mut Lucompositor, output: &Output) {
     let frame_time = state.start_time.elapsed();
-    state.space.elements().for_each(|window| {
-        window.send_frame(
+    if let Some(fullscreen) = state.fullscreen_window_for_output(output) {
+        fullscreen.window.send_frame(
             output,
             frame_time,
             Some(Duration::from_secs(1)),
             |_, _| Some(output.clone()),
-        )
-    });
+        );
+    } else {
+        state.space.elements().for_each(|window| {
+            window.send_frame(
+                output,
+                frame_time,
+                Some(Duration::from_secs(1)),
+                |_, _| Some(output.clone()),
+            )
+        });
+    }
     let layer_map = layer_map_for_output(output);
     for layer in layer_map.layers() {
         layer.send_frame(

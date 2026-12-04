@@ -15,6 +15,7 @@ use smithay::{
     desktop::{PopupGrab, PopupManager, Space, Window, WindowSurfaceType},
     input::{Seat, SeatState, pointer::CursorImageStatus},
     input::keyboard::Keycode,
+    output::Output,
     reexports::{
         calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction, generic::Generic},
         wayland_server::{
@@ -59,6 +60,7 @@ pub struct Lucompositor {
     pub shortcut_keys: HashSet<Keycode>,
     pub maximized_windows: HashMap<WlSurface, Rectangle<i32, Logical>>,
     pub minimized_windows: HashMap<WlSurface, MinimizedWindow>,
+    pub fullscreen_windows: HashMap<WlSurface, FullscreenWindow>,
     pub foreign_toplevel_state: ForeignToplevelManagementState,
     pub settings: CompositorSettings,
     pub cursor_status: CursorImageStatus,
@@ -143,6 +145,7 @@ impl Lucompositor {
             shortcut_keys: HashSet::new(),
             maximized_windows: HashMap::new(),
             minimized_windows: HashMap::new(),
+            fullscreen_windows: HashMap::new(),
             foreign_toplevel_state,
             settings,
             cursor_status: CursorImageStatus::default_named(),
@@ -229,11 +232,33 @@ impl Lucompositor {
                 .map(|(s, p)| (s, (p + location).to_f64()))
         })
     }
+
+    pub fn fullscreen_window_for_output(&self, output: &Output) -> Option<&FullscreenWindow> {
+        self.fullscreen_windows
+            .values()
+            .find(|fullscreen| fullscreen.output == *output)
+    }
+
+    pub fn fullscreen_space_for_output(&self, output: &Output) -> Option<Space<Window>> {
+        let fullscreen = self.fullscreen_window_for_output(output)?;
+        let output_geometry = self.space.output_geometry(output)?;
+        let mut space = Space::default();
+        space.map_output(output, output_geometry.loc);
+        space.map_element(fullscreen.window.clone(), output_geometry.loc, false);
+        Some(space)
+    }
 }
 
 pub struct MinimizedWindow {
     pub window: Window,
     pub location: Point<i32, Logical>,
+}
+
+pub struct FullscreenWindow {
+    pub window: Window,
+    pub output: Output,
+    pub restore_geometry: Rectangle<i32, Logical>,
+    pub was_maximized: bool,
 }
 
 /// Data associated with a wayland client that connects to Lucompositor.

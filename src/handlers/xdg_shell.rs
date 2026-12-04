@@ -12,7 +12,7 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
             Resource,
-            protocol::{wl_seat, wl_surface::WlSurface},
+            protocol::{wl_output::WlOutput, wl_seat, wl_surface::WlSurface},
         },
     },
     utils::{Logical, Point, Rectangle, Serial},
@@ -71,6 +71,9 @@ impl XdgShellHandler for Lucompositor {
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         let wl_surface = surface.wl_surface().clone();
+        if self.fullscreen_windows.contains_key(&wl_surface) {
+            self.leave_fullscreen(&surface);
+        }
         let Some(window) = self
             .space
             .elements()
@@ -116,6 +119,108 @@ impl XdgShellHandler for Lucompositor {
         self.restore_maximized_window(&surface, None);
     }
 
+    fn fullscreen_request(
+        &mut self,
+        surface: ToplevelSurface,
+        requested_output: Option<WlOutput>,
+    ) {
+        let wl_surface = surface.wl_surface().clone();
+        let Some(window) = self
+            .space
+            .elements()
+            .find(|window| window.toplevel().unwrap().wl_surface() == &wl_surface)
+            .cloned()
+        else {
+            surface.send_configure();
+            return;
+        };
+        let Some(location) = self.space.element_location(&window) else {
+            surface.send_configure();
+            return;
+        };
+        let Some(window_geometry) = self.space.element_geometry(&window) else {
+            surface.send_configure();
+            return;
+        };
+        let window_center = Point::from((
+            window_geometry.loc.x + window_geometry.size.w / 2,
+            window_geometry.loc.y + window_geometry.size.h / 2,
+        ))
+        .to_f64();
+        let output = requested_output
+            .as_ref()
+            .and_then(|requested| {
+                self.space
+                    .outputs()
+                    .find(|output| output.owns(requested))
+                    .cloned()
+            })
+            .or_else(|| self.space.output_under(window_center).next().cloned())
+            .or_else(|| self.space.outputs().next().cloned());
+        let Some(output) = output else {
+            surface.send_configure();
+            return;
+        };
+        let Some(output_geometry) = self.space.output_geometry(&output) else {
+            surface.send_configure();
+            return;
+        };
+
+        let replaced_surface = self
+            .fullscreen_window_for_output(&output)
+            .map(|fullscreen| fullscreen.window.toplevel().unwrap().wl_surface().clone())
+            .filter(|fullscreen_surface| fullscreen_surface != &wl_surface);
+        if let Some(replaced_surface) = replaced_surface {
+            if let Some(previous) = self
+                .xdg_shell_state
+                .toplevel_surfaces()
+                .iter()
+                .find(|toplevel| toplevel.wl_surface() == &replaced_surface)
+                .cloned()
+            {
+                self.leave_fullscreen(&previous);
+            } else {
+                self.fullscreen_windows.remove(&replaced_surface);
+            }
+        }
+
+        let existing = self.fullscreen_windows.remove(&wl_surface);
+        let was_maximized = existing
+            .as_ref()
+            .map(|fullscreen| fullscreen.was_maximized)
+            .unwrap_or_else(|| self.maximized_windows.contains_key(&wl_surface));
+        let restore_geometry = existing
+            .map(|fullscreen| fullscreen.restore_geometry)
+            .unwrap_or_else(|| Rectangle::new(location, window.geometry().size));
+        let client_output = self
+            .display_handle
+            .get_client(wl_surface.id())
+            .ok()
+            .and_then(|client| output.client_outputs(&client).next());
+
+        surface.with_pending_state(|state| {
+            state.states.unset(xdg_toplevel::State::Maximized);
+            state.states.set(xdg_toplevel::State::Fullscreen);
+            state.size = Some(output_geometry.size);
+            state.fullscreen_output = client_output;
+        });
+        surface.send_pending_configure();
+        self.space.map_element(window.clone(), output_geometry.loc, true);
+        self.fullscreen_windows.insert(
+            wl_surface,
+            crate::state::FullscreenWindow {
+                window,
+                output,
+                restore_geometry,
+                was_maximized,
+            },
+        );
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.leave_fullscreen(&surface);
+    }
+
     fn minimize_request(&mut self, surface: ToplevelSurface) {
         self.minimize_window(surface.wl_surface());
     }
@@ -146,6 +251,7 @@ impl XdgShellHandler for Lucompositor {
         }
         self.maximized_windows.remove(wl_surface);
         self.minimized_windows.remove(wl_surface);
+        self.fullscreen_windows.remove(wl_surface);
         self.foreign_toplevel_state.remove_toplevel(wl_surface);
 
         self.focus_topmost_window();
@@ -416,7 +522,42 @@ impl Lucompositor {
         }
     }
 
+    fn leave_fullscreen(&mut self, surface: &ToplevelSurface) {
+        let wl_surface = surface.wl_surface();
+        let fullscreen = self.fullscreen_windows.remove(wl_surface);
+        surface.with_pending_state(|state| {
+            state.states.unset(xdg_toplevel::State::Fullscreen);
+            state.fullscreen_output = None;
+            if let Some(fullscreen) = fullscreen.as_ref() {
+                state.size = Some(fullscreen.restore_geometry.size);
+                if fullscreen.was_maximized {
+                    state.states.set(xdg_toplevel::State::Maximized);
+                } else {
+                    state.states.unset(xdg_toplevel::State::Maximized);
+                }
+            } else {
+                state.size = None;
+            }
+        });
+        if let Some(fullscreen) = fullscreen {
+            self.space
+                .map_element(fullscreen.window, fullscreen.restore_geometry.loc, true);
+        }
+        surface.send_pending_configure();
+    }
+
     pub(crate) fn minimize_window(&mut self, wl_surface: &WlSurface) {
+        if self.fullscreen_windows.contains_key(wl_surface) {
+            if let Some(toplevel) = self
+                .xdg_shell_state
+                .toplevel_surfaces()
+                .iter()
+                .find(|toplevel| toplevel.wl_surface() == wl_surface)
+                .cloned()
+            {
+                self.leave_fullscreen(&toplevel);
+            }
+        }
         let Some(window) = self
             .space
             .elements()
