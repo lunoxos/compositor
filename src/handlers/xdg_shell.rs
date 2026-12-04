@@ -1,6 +1,9 @@
 // src/handlers/xdg_shell.rs
 use smithay::{
-    desktop::{PopupKind, PopupManager, Space, Window, find_popup_root_surface, get_popup_toplevel_coords},
+    desktop::{
+        PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy, Space,
+        Window, find_popup_root_surface, get_popup_toplevel_coords,
+    },
     input::{
         Seat,
         pointer::{Focus, GrabStartData as PointerGrabStartData, MotionEvent},
@@ -119,7 +122,9 @@ impl XdgShellHandler for Lucompositor {
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
         self.unconstrain_popup(&surface);
-        let _ = self.popups.track_popup(PopupKind::Xdg(surface));
+        if let Err(error) = self.popups.track_popup(PopupKind::Xdg(surface)) {
+            tracing::warn!(?error, "failed to track xdg popup");
+        }
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
@@ -223,8 +228,93 @@ impl XdgShellHandler for Lucompositor {
         }
     }
 
-    fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
-        // TODO popup grabs
+    fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        let Some(seat) = Seat::from_resource(&seat) else {
+            tracing::warn!("ignoring popup grab for an unknown seat");
+            return;
+        };
+
+        let popup_surface = surface.wl_surface().clone();
+        let popup_client = popup_surface.client();
+        let popup = PopupKind::Xdg(surface);
+        let root = match find_popup_root_surface(&popup) {
+            Ok(root) => root,
+            Err(error) => {
+                tracing::warn!(?error, "cannot find the root surface for popup grab");
+                return;
+            }
+        };
+
+        let mut grab = match self.popups.grab_popup(root, popup, &seat, serial) {
+            Ok(grab) => grab,
+            Err(error) => {
+                tracing::warn!(?error, "failed to establish popup grab");
+                return;
+            }
+        };
+
+        let keyboard = seat.get_keyboard();
+        let pointer = seat.get_pointer();
+        let previous_serial = grab.previous_serial().unwrap_or(serial);
+        let previous_pointer_serial = grab.previous_serial().unwrap_or_else(|| grab.serial());
+        if let Some(pointer) = pointer.as_ref() {
+            let foreign_grab = pointer.is_grabbed()
+                && !pointer.has_grab(serial)
+                && !pointer.has_grab(previous_pointer_serial)
+                && pointer
+                    .grab_start_data()
+                    .and_then(|data| data.focus)
+                    .and_then(|(focus, _): (WlSurface, Point<f64, Logical>)| focus.client())
+                    .is_some_and(|holder| Some(&holder) != popup_client.as_ref());
+            if foreign_grab {
+                let _ = grab.ungrab(PopupUngrabStrategy::All);
+                tracing::warn!("rejecting popup grab while pointer is grabbed by another client");
+                return;
+            }
+        }
+
+        if let Some(keyboard) = keyboard.as_ref() {
+            let foreign_grab = keyboard.is_grabbed()
+                && !keyboard.has_grab(serial)
+                && !keyboard.has_grab(previous_serial)
+                && keyboard
+                    .current_focus()
+                    .and_then(|focus: WlSurface| focus.client())
+                    .is_some_and(|holder| Some(&holder) != popup_client.as_ref());
+            if foreign_grab {
+                let _ = grab.ungrab(PopupUngrabStrategy::All);
+                tracing::warn!("rejecting popup grab while keyboard is grabbed by another client");
+                return;
+            }
+        }
+
+        self.popup_grab = Some(grab.clone());
+
+        if let Some(keyboard) = keyboard {
+            if keyboard.is_grabbed()
+                && !keyboard.has_grab(serial)
+                && !keyboard.has_grab(previous_serial)
+            {
+                // A dismissed popup's keyboard grab may remain until another input event.
+                keyboard.unset_grab(self);
+            }
+            keyboard.set_focus(self, grab.current_grab(), serial);
+            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+        }
+
+        if let Some(pointer) = pointer {
+            if pointer.is_grabbed()
+                && !pointer.has_grab(serial)
+                && !pointer.has_grab(previous_pointer_serial)
+            {
+                pointer.unset_grab(
+                    self,
+                    serial,
+                    smithay::backend::input::InputTime::from_millis(0),
+                );
+            }
+            pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+        }
     }
 }
 
@@ -291,6 +381,41 @@ pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: 
 }
 
 impl Lucompositor {
+    pub(crate) fn popup_grab_targets_other_client(&self, surface: Option<&WlSurface>) -> bool {
+        self.popup_grab
+            .as_ref()
+            .filter(|grab| !grab.has_ended())
+            .is_some_and(|grab| {
+                let grabbed_client = grab.current_grab().and_then(|surface| surface.client());
+                let target_client = surface.and_then(|surface| surface.client());
+                grabbed_client != target_client
+            })
+    }
+
+    pub(crate) fn dismiss_popup_grab(&mut self, serial: Serial) {
+        let Some(mut grab) = self.popup_grab.take() else {
+            return;
+        };
+        if grab.has_ended() {
+            return;
+        }
+
+        let _ = grab.ungrab(PopupUngrabStrategy::All);
+        if let Some(pointer) = self.seat.get_pointer() {
+            let matches_grab = pointer.has_grab(grab.serial())
+                || grab
+                    .previous_serial()
+                    .is_some_and(|serial| pointer.has_grab(serial));
+            if pointer.is_grabbed() && matches_grab {
+                pointer.unset_grab(
+                    self,
+                    serial,
+                    smithay::backend::input::InputTime::from_millis(0),
+                );
+            }
+        }
+    }
+
     pub(crate) fn minimize_window(&mut self, wl_surface: &WlSurface) {
         let Some(window) = self
             .space
@@ -388,6 +513,7 @@ impl Lucompositor {
             self.focus_window(surface);
         } else {
             let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+            self.dismiss_popup_grab(serial);
             self.seat
                 .get_keyboard()
                 .unwrap()
@@ -397,6 +523,7 @@ impl Lucompositor {
 
     fn focus_window(&mut self, wl_surface: &WlSurface) {
         let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        self.dismiss_popup_grab(serial);
         let keyboard = self.seat.get_keyboard().unwrap();
 
         let windows: Vec<_> = self.space.elements().cloned().collect();

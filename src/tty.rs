@@ -232,7 +232,7 @@ pub fn init_tty(
     let drm_runtime = runtime.clone();
     event_loop
         .handle()
-        .insert_source(drm_notifier, move |event, _, state| {
+        .insert_source(drm_notifier, move |event, _, _state| {
             match event {
                 DrmEvent::VBlank(crtc) => {
                     let mut runtime = drm_runtime.borrow_mut();
@@ -240,7 +240,6 @@ pub fn init_tty(
                         match runtime.drm_output.frame_submitted() {
                             Ok(_) => {
                                 runtime.frame_in_flight = false;
-                                send_frame_callbacks(state, &runtime.output);
                             }
                             Err(error) => {
                                 runtime.frame_in_flight = false;
@@ -314,8 +313,11 @@ pub fn init_tty(
         Timer::from_duration(refresh),
         move |_, _, state| {
             let mut runtime = runtime.borrow_mut();
-            if runtime.session_active && !runtime.frame_in_flight {
-                render_frame(state, &mut runtime);
+            if runtime.session_active
+                && !runtime.frame_in_flight
+                && render_frame(state, &mut runtime)
+            {
+                send_frame_callbacks(state, &runtime.output);
             }
             if let Err(error) = state.display_handle.flush_clients() {
                 tracing::warn!(?error, "failed to flush Wayland clients");
@@ -328,7 +330,7 @@ pub fn init_tty(
     Ok(())
 }
 
-fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) {
+fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) -> bool {
     let mut elements = match space_render_elements::<_, Window, _>(
         &mut runtime.renderer,
         [&state.space],
@@ -341,14 +343,14 @@ fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) {
             .collect::<Vec<_>>(),
         Err(error) => {
             tracing::warn!(?error, "failed to collect output render elements");
-            return;
+            return false;
         }
     };
 
     let pointer_location = state.seat.get_pointer().unwrap().current_location();
     let Some(output_geometry) = state.space.output_geometry(&runtime.output) else {
         tracing::warn!("DRM output is not mapped in the compositor space");
-        return;
+        return false;
     };
     match crate::cursor::render_cursor_elements(
         &mut runtime.renderer,
@@ -369,11 +371,18 @@ fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) {
     ) {
         Ok(result) if !result.is_empty => match runtime.drm_output.queue_frame(()) {
             Ok(()) => runtime.frame_in_flight = true,
-            Err(error) => tracing::warn!(?error, "failed to queue DRM frame"),
+            Err(error) => {
+                tracing::warn!(?error, "failed to queue DRM frame");
+                return false;
+            }
         },
         Ok(_) => {}
-        Err(error) => tracing::warn!(?error, "failed to render DRM frame"),
+        Err(error) => {
+            tracing::warn!(?error, "failed to render DRM frame");
+            return false;
+        }
     }
+    true
 }
 
 fn send_frame_callbacks(state: &mut Lucompositor, output: &Output) {
@@ -382,7 +391,7 @@ fn send_frame_callbacks(state: &mut Lucompositor, output: &Output) {
         window.send_frame(
             output,
             frame_time,
-            Some(Duration::ZERO),
+            Some(Duration::from_secs(1)),
             |_, _| Some(output.clone()),
         )
     });
@@ -391,7 +400,7 @@ fn send_frame_callbacks(state: &mut Lucompositor, output: &Output) {
         layer.send_frame(
             output,
             frame_time,
-            Some(Duration::ZERO),
+            Some(Duration::from_secs(1)),
             |_, _| Some(output.clone()),
         );
     }

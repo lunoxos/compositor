@@ -12,7 +12,7 @@ use crate::settings::CompositorSettings;
 
 use smithay::{
     backend::renderer::element::memory::MemoryRenderBuffer,
-    desktop::{PopupManager, Space, Window, WindowSurfaceType},
+    desktop::{PopupGrab, PopupManager, Space, Window, WindowSurfaceType},
     input::{Seat, SeatState, pointer::CursorImageStatus},
     input::keyboard::Keycode,
     reexports::{
@@ -53,6 +53,7 @@ pub struct Lucompositor {
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
     pub popups: PopupManager,
+    pub popup_grab: Option<PopupGrab<Lucompositor>>,
 
     pub seat: Seat<Self>,
     pub shortcut_keys: HashSet<Keycode>,
@@ -136,6 +137,7 @@ impl Lucompositor {
             data_device_state,
             primary_selection_state,
             popups,
+            popup_grab: None,
             layer_shell_state,
             seat,
             shortcut_keys: HashSet::new(),

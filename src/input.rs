@@ -135,6 +135,30 @@ impl Lucompositor {
                 let keyboard = self.seat.get_keyboard().unwrap();
 
                 let serial = SERIAL_COUNTER.next_serial();
+                let pointer_was_grabbed = pointer.is_grabbed();
+                let location = pointer.current_location();
+                let focus = self.surface_under(location);
+                if ButtonState::Pressed == event.state()
+                    && pointer_was_grabbed
+                    && self.popup_grab_targets_other_client(
+                        focus.as_ref().map(|(surface, _)| surface),
+                    )
+                {
+                    self.dismiss_popup_grab(serial);
+                }
+
+                if pointer_was_grabbed {
+                    pointer.motion(
+                        self,
+                        focus,
+                        &MotionEvent {
+                            location,
+                            serial: SERIAL_COUNTER.next_serial(),
+                            time: event.time(),
+                        },
+                    );
+                    pointer.frame(self);
+                }
 
                 let button = event.button_code();
 
@@ -147,6 +171,7 @@ impl Lucompositor {
                         .map(|(w, l)| (w.clone(), l))
                     {
                         self.space.raise_element(&window, true);
+                        self.dismiss_popup_grab(serial);
                         keyboard.set_focus(
                             self,
                             Some(window.toplevel().unwrap().wl_surface().clone()),
@@ -160,6 +185,7 @@ impl Lucompositor {
                             window.set_activated(false);
                             window.toplevel().unwrap().send_pending_configure();
                         });
+                        self.dismiss_popup_grab(serial);
                         keyboard.set_focus(self, Option::<WlSurface>::None, serial);
                     }
                 };
