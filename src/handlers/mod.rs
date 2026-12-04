@@ -20,10 +20,11 @@ use smithay::wayland::pointer_constraints::PointerConstraintsHandler;
 use smithay::wayland::selection::primary_selection::{
     PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
 };
-use smithay::wayland::selection::SelectionHandler;
+use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::selection::data_device::{
     DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
 };
+use std::{fs::File, io::Write, os::fd::OwnedFd};
 
 impl SeatHandler for Lucompositor {
     type KeyboardFocus = WlSurface;
@@ -57,20 +58,60 @@ impl PointerConstraintsHandler for Lucompositor {}
 //
 
 impl SelectionHandler for Lucompositor {
-    type SelectionUserData = ();
+    type SelectionUserData = String;
 
     fn new_selection(
         &mut self,
-        ty: smithay::wayland::selection::SelectionTarget,
-        source: Option<smithay::wayland::selection::SelectionSource>,
-        seat: Seat<Self>,
+        ty: SelectionTarget,
+        source: Option<SelectionSource>,
+        _seat: Seat<Self>,
     ) {
+        if ty != SelectionTarget::Clipboard {
+            return;
+        }
+
+        self.clipboard_capture = None;
+        self.pending_clipboard_mime = source
+            .as_ref()
+            .and_then(|source| {
+                source
+                    .mime_types()
+                    .into_iter()
+                    .find(|mime_type| mime_type.starts_with("text/plain"))
+            });
+
+        if self.pending_clipboard_mime.is_none() && source.is_some() {
+            tracing::warn!("clipboard source has no supported text/plain MIME type");
+        }
         tracing::info!(
             selection = ?ty,
             mime_types = ?source.as_ref().map(|source| source.mime_types()),
-            seat = seat.name(),
-            "Wayland client set selection"
+            "Wayland client changed selection"
         );
+    }
+
+    fn send_selection(
+        &mut self,
+        ty: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        _seat: Seat<Self>,
+        text: &Self::SelectionUserData,
+    ) {
+        if ty != SelectionTarget::Clipboard {
+            tracing::warn!(selection = ?ty, "unsupported compositor selection requested");
+            return;
+        }
+
+        let text = text.clone();
+        let byte_count = text.len();
+        tracing::info!(%mime_type, byte_count, "serving cached clipboard text");
+        std::thread::spawn(move || {
+            let mut file = File::from(fd);
+            if let Err(error) = file.write_all(text.as_bytes()) {
+                tracing::error!(?error, %mime_type, "failed to serve cached clipboard text");
+            }
+        });
     }
 }
 

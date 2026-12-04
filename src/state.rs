@@ -62,8 +62,9 @@ pub struct Lucompositor {
     pub settings: CompositorSettings,
     pub cursor_status: CursorImageStatus,
     pub cursor_buffer: MemoryRenderBuffer,
-    pub restart_requested: bool,
-    pub fatal_error: Option<String>,
+    pub rebuild_requested: bool,
+    pub(crate) pending_clipboard_mime: Option<String>,
+    pub(crate) clipboard_capture: Option<crate::clipboard::ClipboardCapture>,
 }
 
 impl Lucompositor {
@@ -144,8 +145,9 @@ impl Lucompositor {
             settings,
             cursor_status: CursorImageStatus::default_named(),
             cursor_buffer: crate::cursor::default_pointer_buffer(),
-            restart_requested: false,
-            fatal_error: None,
+            rebuild_requested: false,
+            pending_clipboard_mime: None,
+            clipboard_capture: None,
         })
     }
 
