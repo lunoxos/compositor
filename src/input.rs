@@ -10,6 +10,7 @@ use smithay::{
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::SERIAL_COUNTER,
+    wayland::shell::xdg::{ToplevelSurface, XdgShellHandler},
 };
 
 use crate::state::Lucompositor;
@@ -52,6 +53,43 @@ impl Lucompositor {
                         {
                             state.shortcut_keys.insert(keycode);
                             state.rebuild_compositor();
+                            return FilterResult::Intercept(());
+                        }
+
+                        if key_state == KeyState::Pressed
+                            && modifiers.logo
+                            && matches!(key.modified_sym(), Keysym::q | Keysym::Q)
+                        {
+                            state.shortcut_keys.insert(keycode);
+                            if let Some(toplevel) = focused_toplevel(state) {
+                                toplevel.send_close();
+                            }
+                            return FilterResult::Intercept(());
+                        }
+
+                        if key_state == KeyState::Pressed
+                            && modifiers.logo
+                            && matches!(key.modified_sym(), Keysym::m | Keysym::M)
+                        {
+                            state.shortcut_keys.insert(keycode);
+                            if let Some(toplevel) = focused_toplevel(state) {
+                                state.minimize_window(toplevel.wl_surface());
+                            }
+                            return FilterResult::Intercept(());
+                        }
+
+                        if key_state == KeyState::Pressed
+                            && modifiers.logo
+                            && matches!(key.modified_sym(), Keysym::f | Keysym::F)
+                        {
+                            state.shortcut_keys.insert(keycode);
+                            if let Some(toplevel) = focused_toplevel(state) {
+                                if state.maximized_windows.contains_key(toplevel.wl_surface()) {
+                                    state.restore_maximized_window(&toplevel, None);
+                                } else {
+                                    state.maximize_request(toplevel);
+                                }
+                            }
                             return FilterResult::Intercept(());
                         }
 
@@ -243,4 +281,14 @@ impl Lucompositor {
             _ => {}
         }
     }
+}
+
+fn focused_toplevel(state: &Lucompositor) -> Option<ToplevelSurface> {
+    let surface = state.seat.get_keyboard()?.current_focus()?;
+    state
+        .xdg_shell_state
+        .toplevel_surfaces()
+        .iter()
+        .find(|toplevel| toplevel.wl_surface() == &surface)
+        .cloned()
 }
