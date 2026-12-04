@@ -50,7 +50,20 @@ impl XdgShellHandler for Lucompositor {
             .new_toplevel::<Self>(surface.wl_surface().clone(), title, app_id);
 
         let window = Window::new_wayland_window(surface);
-        self.space.map_element(window, (0, 0), false);
+        let output = self
+            .seat
+            .get_pointer()
+            .map(|pointer| pointer.current_location())
+            .and_then(|location| self.space.output_under(location).next())
+            .or_else(|| self.space.outputs().next());
+        let location = match output.and_then(|output| self.space.output_geometry(output)) {
+            Some(geometry) => geometry.loc,
+            None => {
+                tracing::warn!("new toplevel created without an available output");
+                (0, 0).into()
+            }
+        };
+        self.space.map_element(window, location, false);
     }
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
@@ -63,13 +76,26 @@ impl XdgShellHandler for Lucompositor {
         else {
             return;
         };
-        let Some(output) = self.space.outputs().next() else {
-            return;
-        };
         let Some(location) = self.space.element_location(&window) else {
             return;
         };
-        let output_geometry = self.space.output_geometry(output).unwrap();
+        let Some(window_geometry) = self.space.element_geometry(&window) else {
+            return;
+        };
+        let window_center = Point::from((
+            window_geometry.loc.x + window_geometry.size.w / 2,
+            window_geometry.loc.y + window_geometry.size.h / 2,
+        ))
+        .to_f64();
+        let output_geometry = self
+            .space
+            .output_under(window_center)
+            .next()
+            .or_else(|| self.space.outputs().next())
+            .and_then(|output| self.space.output_geometry(output));
+        let Some(output_geometry) = output_geometry else {
+            return;
+        };
 
         self.maximized_windows
             .entry(wl_surface)
@@ -437,9 +463,23 @@ impl Lucompositor {
             return;
         };
 
-        let output = self.space.outputs().next().unwrap();
-        let output_geo = self.space.output_geometry(output).unwrap();
-        let window_geo = self.space.element_geometry(window).unwrap();
+        let Some(window_geo) = self.space.element_geometry(window) else {
+            return;
+        };
+        let window_center = Point::from((
+            window_geo.loc.x + window_geo.size.w / 2,
+            window_geo.loc.y + window_geo.size.h / 2,
+        ))
+        .to_f64();
+        let output_geo = self
+            .space
+            .output_under(window_center)
+            .next()
+            .or_else(|| self.space.outputs().next())
+            .and_then(|output| self.space.output_geometry(output));
+        let Some(output_geo) = output_geo else {
+            return;
+        };
 
         // The target geometry for the positioner should be relative to its parent's geometry, so
         // we will compute that here.

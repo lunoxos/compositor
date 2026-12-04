@@ -21,12 +21,20 @@ impl WlrLayerShellHandler for Lucompositor {
         layer: Layer,
         namespace: String,
     ) {
-        // Determine the output: use the requested one, or the first available
-        let output = output
-            .as_ref()
-            .and_then(|o| self.space.outputs().find(|out| out.owns(o)))
-            .or_else(|| self.space.outputs().next())
-            .cloned();
+        // Honor an explicit output; otherwise use the output under the pointer.
+        let output = match output {
+            Some(requested_output) => self
+                .space
+                .outputs()
+                .find(|candidate| candidate.owns(&requested_output))
+                .cloned(),
+            None => self
+                .seat
+                .get_pointer()
+                .map(|pointer| pointer.current_location())
+                .and_then(|location| self.space.output_under(location).next().cloned())
+                .or_else(|| self.space.outputs().next().cloned()),
+        };
 
         let Some(output) = output else {
             tracing::warn!("layer surface created but no output available, closing");

@@ -49,6 +49,10 @@ pub fn init_winit(
     event_loop.handle().insert_source(winit, move |event, _, state| {
         match event {
             WinitEvent::Resized { size, .. } => {
+                if size.w <= 0 || size.h <= 0 {
+                    return;
+                }
+
                 let mode = Mode {
                     size,
                     refresh: 60_000,
@@ -58,6 +62,28 @@ pub fn init_winit(
                 output.set_preferred(mode);
                 let mut layer_map = layer_map_for_output(&output);
                 layer_map.arrange();
+                for layer in layer_map.layers() {
+                    layer.layer_surface().send_configure();
+                }
+
+                if let Some(output_geometry) = state.space.output_geometry(&output) {
+                    let windows: Vec<_> = state.space.elements().cloned().collect();
+                    for window in windows {
+                        let Some(toplevel) = window.toplevel() else {
+                            continue;
+                        };
+                        let surface = toplevel.wl_surface().clone();
+                        if !state.maximized_windows.contains_key(&surface) {
+                            continue;
+                        }
+
+                        toplevel.with_pending_state(|pending| {
+                            pending.size = Some(output_geometry.size);
+                        });
+                        toplevel.send_pending_configure();
+                        state.space.map_element(window, output_geometry.loc, true);
+                    }
+                }
             }
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => {
