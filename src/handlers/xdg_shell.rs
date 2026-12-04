@@ -22,7 +22,6 @@ use smithay::{
     },
 };
 
-use smithay::utils::SERIAL_COUNTER;
 
 use crate::{
     Lucompositor,

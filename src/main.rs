@@ -53,7 +53,7 @@ fn spawn_client() {
 
     match (flag.as_deref(), arg) {
         (Some("-c") | Some("--command"), Some(command)) => {
-            std::process::Command::new(command).spawn().ok();
+            spawn::spawn_command(&command);
         }
         _ => {
             spawn::spawn_terminal();
