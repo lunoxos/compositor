@@ -1,6 +1,7 @@
 // src/handlers/compositor.rs
 use crate::{Lucompositor, grabs::resize_grab, state::ClientState};
 use smithay::{
+    desktop::{layer_map_for_output, WindowSurfaceType},
     backend::renderer::utils::on_commit_buffer_handler,
     reexports::wayland_server::{
         Client,
@@ -10,8 +11,10 @@ use smithay::{
         buffer::BufferHandler,
         compositor::{
             CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface,
+            with_states,
         },
         shm::{ShmHandler, ShmState},
+        shell::wlr_layer::LayerSurfaceData,
     },
 };
 
@@ -44,6 +47,34 @@ impl CompositorHandler for Lucompositor {
 
         xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
         resize_grab::handle_commit(&mut self.space, surface);
+
+        // Handle layer surface commits and send the initial configure after the first commit.
+        for output in self.space.outputs() {
+            let mut map = layer_map_for_output(output);
+            if map
+                .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
+                .is_some()
+            {
+                map.arrange();
+                let initial_configure_sent = with_states(surface, |states| {
+                    states
+                        .data_map
+                        .get::<LayerSurfaceData>()
+                        .unwrap()
+                        .lock()
+                        .unwrap()
+                        .initial_configure_sent
+                });
+                if !initial_configure_sent {
+                    if let Some(layer) =
+                        map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
+                    {
+                        layer.layer_surface().send_configure();
+                    }
+                }
+                break;
+            }
+        }
     }
 }
 

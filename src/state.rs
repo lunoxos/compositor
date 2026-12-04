@@ -156,6 +156,26 @@ impl Lucompositor {
     }
 
     pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+        // Check layer surfaces first (Top and Overlay layers take priority)
+        for output in self.space.outputs() {
+            let map = smithay::desktop::layer_map_for_output(output);
+            for layer in [
+                smithay::wayland::shell::wlr_layer::Layer::Overlay,
+                smithay::wayland::shell::wlr_layer::Layer::Top,
+            ] {
+                if let Some(layer_surface) = map.layer_under(layer, pos) {
+                    let geo = map.layer_geometry(layer_surface).unwrap_or_default();
+                    let local = pos - geo.loc.to_f64();
+                    if let Some((surface, sub_loc)) =
+                        layer_surface.surface_under(local, WindowSurfaceType::ALL)
+                    {
+                        return Some((surface, sub_loc.to_f64() + geo.loc.to_f64()));
+                    }
+                }
+            }
+        }
+
+        // Fall back to normal windows in Space
         self.space.element_under(pos).and_then(|(window, location)| {
             window
                 .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)

@@ -1,6 +1,7 @@
 // src/handlers/layer_shell.rs
 use smithay::{
-    reexports::wayland_server::{protocol::wl_output::WlOutput, Resource},
+    desktop::{layer_map_for_output, LayerSurface as DesktopLayerSurface},
+    reexports::wayland_server::protocol::wl_output::WlOutput,
     wayland::shell::wlr_layer::{
         Layer, LayerSurface, WlrLayerShellHandler, WlrLayerShellState,
     },
@@ -20,22 +21,53 @@ impl WlrLayerShellHandler for Lucompositor {
         layer: Layer,
         namespace: String,
     ) {
-        // Log the incoming surface so we can verify it during testing
+        // Determine the output: use the requested one, or the first available
+        let output = output
+            .as_ref()
+            .and_then(|o| self.space.outputs().find(|out| out.owns(o)))
+            .or_else(|| self.space.outputs().next())
+            .cloned();
+
+        let Some(output) = output else {
+            tracing::warn!("layer surface created but no output available, closing");
+            surface.send_close();
+            return;
+        };
+
+        // Wrap the protocol surface in the desktop LayerSurface type
+        let desktop_surface = DesktopLayerSurface::new(surface.clone(), namespace.clone());
+
+        // Insert into the output's LayerMap
+        let mut map = layer_map_for_output(&output);
+        if let Err(e) = map.map_layer(&desktop_surface) {
+            tracing::warn!("failed to map layer surface: {:?}", e);
+            surface.send_close();
+            return;
+        }
+
         tracing::info!(
-            "new layer surface: namespace={:?}, layer={:?}, output={:?}",
+            "layer surface mapped: namespace={:?}, layer={:?}, output={:?}",
             namespace,
             layer,
-            output.as_ref().map(|o| o.id())
+            output.name()
         );
 
-        // Send the initial configure so the client can map the surface.
-        // For now, we let Smithay compute the default size based on anchors.
-        surface.send_configure();
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
-        tracing::info!("layer surface destroyed: {:?}", surface.wl_surface().id());
-        // Layer surfaces are not yet mapped into Space, so there is nothing to unmap.
-        // When we add rendering support later, this is where cleanup will go.
+        // Find which output's map contains this surface and unmap it
+        for output in self.space.outputs() {
+            let mut map = layer_map_for_output(output);
+            let layer = map
+                .layers()
+                .find(|l| l.layer_surface() == &surface)
+                .cloned();
+
+            if let Some(layer) = layer {
+                map.unmap_layer(&layer);
+                tracing::info!("layer surface unmapped from output {:?}", output.name());
+                break;
+            }
+        }
     }
 }
