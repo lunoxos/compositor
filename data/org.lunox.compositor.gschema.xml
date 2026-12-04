@@ -1,5 +1,29 @@
 <schemalist>
   <schema id="org.lunox.compositor" path="/org/lunox/compositor/">
+    <key name="terminal-shortcut" type="s">
+      <default>'&lt;Super&gt;Return'</default>
+      <summary>Shortcut to launch a terminal; empty disables it</summary>
+    </key>
+    <key name="rebuild-shortcut" type="s">
+      <default>'&lt;Super&gt;r'</default>
+      <summary>Shortcut to rebuild the compositor; empty disables it</summary>
+    </key>
+    <key name="close-window-shortcut" type="s">
+      <default>'&lt;Super&gt;q'</default>
+      <summary>Shortcut to request closing the focused window; empty disables it</summary>
+    </key>
+    <key name="minimize-window-shortcut" type="s">
+      <default>'&lt;Super&gt;m'</default>
+      <summary>Shortcut to minimize the focused window; empty disables it</summary>
+    </key>
+    <key name="maximize-window-shortcut" type="s">
+      <default>'&lt;Super&gt;f'</default>
+      <summary>Shortcut to toggle maximize for the focused window; empty disables it</summary>
+    </key>
+    <key name="fullscreen-window-shortcut" type="s">
+      <default>''</default>
+      <summary>Optional shortcut to toggle fullscreen; empty disables it</summary>
+    </key>
     <key name="drag-threshold" type="u">
       <default>8</default>
       <range min="0" max="128"/>

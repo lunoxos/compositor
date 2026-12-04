@@ -1,10 +1,93 @@
 use gio::{prelude::SettingsExt, Settings, SettingsSchemaSource};
+use smithay::input::keyboard::{Keysym, xkb};
 use std::{error::Error, io};
 
 const SCHEMA_ID: &str = "org.lunox.compositor";
 
 pub struct CompositorSettings {
     settings: Settings,
+    shortcuts: ShortcutBindings,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shortcut {
+    key: Keysym,
+    logo: bool,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+}
+
+impl Shortcut {
+    pub(crate) fn matches(
+        self,
+        key: Keysym,
+        logo: bool,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+    ) -> bool {
+        same_keysym(self.key, key)
+            && self.logo == logo
+            && self.ctrl == ctrl
+            && self.alt == alt
+            && self.shift == shift
+    }
+
+    fn conflicts_with(self, other: Self) -> bool {
+        same_keysym(self.key, other.key)
+            && self.logo == other.logo
+            && self.ctrl == other.ctrl
+            && self.alt == other.alt
+            && self.shift == other.shift
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ShortcutBindings {
+    pub terminal: Option<Shortcut>,
+    pub rebuild: Option<Shortcut>,
+    pub close_window: Option<Shortcut>,
+    pub minimize_window: Option<Shortcut>,
+    pub maximize_window: Option<Shortcut>,
+    pub fullscreen_window: Option<Shortcut>,
+}
+
+impl ShortcutBindings {
+    fn from_settings(settings: &Settings) -> Result<Self, io::Error> {
+        let shortcuts = Self {
+            terminal: parse_shortcut(
+                "terminal-shortcut",
+                &settings.string("terminal-shortcut"),
+            )?,
+            rebuild: parse_shortcut("rebuild-shortcut", &settings.string("rebuild-shortcut"))?,
+            close_window: parse_shortcut(
+                "close-window-shortcut",
+                &settings.string("close-window-shortcut"),
+            )?,
+            minimize_window: parse_shortcut(
+                "minimize-window-shortcut",
+                &settings.string("minimize-window-shortcut"),
+            )?,
+            maximize_window: parse_shortcut(
+                "maximize-window-shortcut",
+                &settings.string("maximize-window-shortcut"),
+            )?,
+            fullscreen_window: parse_shortcut(
+                "fullscreen-window-shortcut",
+                &settings.string("fullscreen-window-shortcut"),
+            )?,
+        };
+        validate_shortcuts(&[
+            ("terminal-shortcut", shortcuts.terminal),
+            ("rebuild-shortcut", shortcuts.rebuild),
+            ("close-window-shortcut", shortcuts.close_window),
+            ("minimize-window-shortcut", shortcuts.minimize_window),
+            ("maximize-window-shortcut", shortcuts.maximize_window),
+            ("fullscreen-window-shortcut", shortcuts.fullscreen_window),
+        ])?;
+        Ok(shortcuts)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,9 +124,17 @@ impl CompositorSettings {
             )
         })?;
 
+        let settings = Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
+        let shortcuts = ShortcutBindings::from_settings(&settings)?;
+
         Ok(Self {
-            settings: Settings::new_full(&schema, None::<&gio::SettingsBackend>, None),
+            settings,
+            shortcuts,
         })
+    }
+
+    pub(crate) fn shortcuts(&self) -> ShortcutBindings {
+        self.shortcuts
     }
 
     pub fn drag_threshold(&self) -> u32 {
@@ -69,6 +160,88 @@ impl CompositorSettings {
     pub fn fallback_color(&self) -> Result<[f32; 4], io::Error> {
         parse_hex_color(&self.settings.string("fallback-color"))
     }
+}
+
+fn parse_shortcut(name: &str, value: &str) -> Result<Option<Shortcut>, io::Error> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+
+    let mut remaining = value;
+    let (mut logo, mut ctrl, mut alt, mut shift) = (false, false, false, false);
+    while remaining.starts_with('<') {
+        let Some(end) = remaining.find('>') else {
+            return Err(invalid_shortcut(name, value, "unterminated modifier"));
+        };
+        let (modifier, enabled) = match &remaining[1..end] {
+            "Super" => ("Super", &mut logo),
+            "Ctrl" => ("Ctrl", &mut ctrl),
+            "Alt" => ("Alt", &mut alt),
+            "Shift" => ("Shift", &mut shift),
+            _ => return Err(invalid_shortcut(name, value, "unknown modifier")),
+        };
+        if *enabled {
+            return Err(invalid_shortcut(
+                name,
+                value,
+                &format!("duplicate {modifier} modifier"),
+            ));
+        }
+        *enabled = true;
+        remaining = &remaining[end + 1..];
+    }
+
+    if remaining.is_empty() || remaining.contains('<') || remaining.contains('>') {
+        return Err(invalid_shortcut(name, value, "missing or malformed key name"));
+    }
+    let key = xkb::keysym_from_name(remaining, 0);
+    if key == Keysym::NoSymbol {
+        return Err(invalid_shortcut(name, value, "unknown key name"));
+    }
+
+    Ok(Some(Shortcut {
+        key,
+        logo,
+        ctrl,
+        alt,
+        shift,
+    }))
+}
+
+fn same_keysym(left: Keysym, right: Keysym) -> bool {
+    ascii_uppercase(left.raw()) == ascii_uppercase(right.raw())
+}
+
+fn ascii_uppercase(keysym: u32) -> u32 {
+    if (0x61..=0x7a).contains(&keysym) {
+        keysym - 0x20
+    } else {
+        keysym
+    }
+}
+
+fn validate_shortcuts(shortcuts: &[(&str, Option<Shortcut>)]) -> Result<(), io::Error> {
+    for (index, (name, shortcut)) in shortcuts.iter().enumerate() {
+        for (other_name, other_shortcut) in &shortcuts[index + 1..] {
+            if let (Some(shortcut), Some(other_shortcut)) = (*shortcut, *other_shortcut) {
+                if shortcut.conflicts_with(other_shortcut) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("shortcuts {name} and {other_name} use the same key combination"),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn invalid_shortcut(name: &str, value: &str, reason: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("invalid {name} value {value:?}: {reason}"),
+    )
 }
 
 fn parse_hex_color(value: &str) -> Result<[f32; 4], io::Error> {
@@ -99,7 +272,10 @@ fn parse_hex_color(value: &str) -> Result<[f32; 4], io::Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{OutputModeSettings, parse_hex_color};
+    use super::{
+        OutputModeSettings, Shortcut, parse_hex_color, parse_shortcut, validate_shortcuts,
+    };
+    use smithay::input::keyboard::Keysym;
 
     #[test]
     fn parses_fallback_color_as_normalized_rgb() {
@@ -132,5 +308,51 @@ mod tests {
             refresh_rate: 0,
         }
         .uses_preferred_mode());
+    }
+
+    #[test]
+    fn parses_shortcuts_and_matches_modifier_state() {
+        let shortcut = parse_shortcut("test-shortcut", "<Super>r").unwrap().unwrap();
+
+        assert!(shortcut.matches(Keysym::R, true, false, false, false));
+        assert!(!shortcut.matches(Keysym::r, true, false, false, true));
+        assert!(!shortcut.matches(Keysym::r, false, false, false, false));
+    }
+
+    #[test]
+    fn allows_disabling_a_shortcut_and_rejects_invalid_values() {
+        assert!(parse_shortcut("test-shortcut", "").unwrap().is_none());
+        assert!(parse_shortcut("test-shortcut", "<Meta>r").is_err());
+        assert!(parse_shortcut("test-shortcut", "<Super>").is_err());
+        assert!(parse_shortcut("test-shortcut", "<Super>not-a-keysym").is_err());
+    }
+
+    #[test]
+    fn rejects_conflicting_shortcuts() {
+        let terminal = parse_shortcut("terminal-shortcut", "<Super>r").unwrap();
+        let rebuild = parse_shortcut("rebuild-shortcut", "<Super>R").unwrap();
+
+        assert!(
+            validate_shortcuts(&[
+                ("terminal-shortcut", terminal),
+                ("rebuild-shortcut", rebuild),
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn accepts_distinct_or_disabled_shortcuts() {
+        let terminal = parse_shortcut("terminal-shortcut", "<Super>Return").unwrap();
+        let rebuild = parse_shortcut("rebuild-shortcut", "<Super>r").unwrap();
+
+        assert!(
+            validate_shortcuts(&[
+                ("terminal-shortcut", terminal),
+                ("rebuild-shortcut", rebuild),
+                ("close-window-shortcut", None),
+            ])
+            .is_ok()
+        );
     }
 }

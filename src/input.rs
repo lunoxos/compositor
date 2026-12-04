@@ -5,7 +5,7 @@ use smithay::{
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
-        keyboard::{FilterResult, Keysym},
+        keyboard::FilterResult,
         pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -13,7 +13,7 @@ use smithay::{
     wayland::shell::xdg::{ToplevelSurface, XdgShellHandler},
 };
 
-use crate::state::Lucompositor;
+use crate::{settings::Shortcut, state::Lucompositor};
 
 impl Lucompositor {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
@@ -23,6 +23,7 @@ impl Lucompositor {
                 let time = Event::time(&event);
                 let keycode = event.key_code();
                 let key_state = event.state();
+                let shortcuts = self.settings.shortcuts();
 
                 self.seat.get_keyboard().unwrap().input::<(), _>(
                     self,
@@ -31,6 +32,18 @@ impl Lucompositor {
                     serial,
                     time,
                     |state, modifiers, key| {
+                        let matches_shortcut = |shortcut: Option<Shortcut>| {
+                            shortcut.is_some_and(|shortcut| {
+                                shortcut.matches(
+                                    key.modified_sym(),
+                                    modifiers.logo,
+                                    modifiers.ctrl,
+                                    modifiers.alt,
+                                    modifiers.shift,
+                                )
+                            })
+                        };
+
                         if state.shortcut_keys.contains(&keycode) {
                             if key_state == KeyState::Released {
                                 state.shortcut_keys.remove(&keycode);
@@ -38,27 +51,20 @@ impl Lucompositor {
                             return FilterResult::Intercept(());
                         }
 
-                        if key_state == KeyState::Pressed
-                            && modifiers.logo
-                            && key.modified_sym() == Keysym::Return
-                        {
+                        if key_state == KeyState::Pressed && matches_shortcut(shortcuts.terminal) {
                             state.shortcut_keys.insert(keycode);
                             crate::spawn::spawn_terminal();
                             return FilterResult::Intercept(());
                         }
 
-                        if key_state == KeyState::Pressed
-                            && modifiers.logo
-                            && matches!(key.modified_sym(), Keysym::r | Keysym::R)
-                        {
+                        if key_state == KeyState::Pressed && matches_shortcut(shortcuts.rebuild) {
                             state.shortcut_keys.insert(keycode);
                             state.rebuild_compositor();
                             return FilterResult::Intercept(());
                         }
 
                         if key_state == KeyState::Pressed
-                            && modifiers.logo
-                            && matches!(key.modified_sym(), Keysym::q | Keysym::Q)
+                            && matches_shortcut(shortcuts.close_window)
                         {
                             state.shortcut_keys.insert(keycode);
                             if let Some(toplevel) = focused_toplevel(state) {
@@ -68,8 +74,7 @@ impl Lucompositor {
                         }
 
                         if key_state == KeyState::Pressed
-                            && modifiers.logo
-                            && matches!(key.modified_sym(), Keysym::m | Keysym::M)
+                            && matches_shortcut(shortcuts.minimize_window)
                         {
                             state.shortcut_keys.insert(keycode);
                             if let Some(toplevel) = focused_toplevel(state) {
@@ -79,8 +84,7 @@ impl Lucompositor {
                         }
 
                         if key_state == KeyState::Pressed
-                            && modifiers.logo
-                            && matches!(key.modified_sym(), Keysym::f | Keysym::F)
+                            && matches_shortcut(shortcuts.maximize_window)
                         {
                             state.shortcut_keys.insert(keycode);
                             if let Some(toplevel) = focused_toplevel(state) {
@@ -88,6 +92,20 @@ impl Lucompositor {
                                     state.restore_maximized_window(&toplevel, None);
                                 } else {
                                     state.maximize_request(toplevel);
+                                }
+                            }
+                            return FilterResult::Intercept(());
+                        }
+
+                        if key_state == KeyState::Pressed
+                            && matches_shortcut(shortcuts.fullscreen_window)
+                        {
+                            state.shortcut_keys.insert(keycode);
+                            if let Some(toplevel) = focused_toplevel(state) {
+                                if state.fullscreen_windows.contains_key(toplevel.wl_surface()) {
+                                    XdgShellHandler::unfullscreen_request(state, toplevel);
+                                } else {
+                                    XdgShellHandler::fullscreen_request(state, toplevel, None);
                                 }
                             }
                             return FilterResult::Intercept(());
