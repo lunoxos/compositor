@@ -71,6 +71,22 @@ struct TtyRuntime {
     session_active: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RepaintOutcome {
+    Submitted,
+    NoDamage,
+    Failed,
+}
+
+fn post_repaint(outcome: RepaintOutcome, send_frame_callbacks: impl FnOnce()) {
+    if matches!(
+        outcome,
+        RepaintOutcome::Submitted | RepaintOutcome::NoDamage
+    ) {
+        send_frame_callbacks();
+    }
+}
+
 pub fn init_tty(
     event_loop: &mut EventLoop<Lucompositor>,
     state: &mut Lucompositor,
@@ -313,11 +329,9 @@ pub fn init_tty(
         Timer::from_duration(refresh),
         move |_, _, state| {
             let mut runtime = runtime.borrow_mut();
-            if runtime.session_active
-                && !runtime.frame_in_flight
-                && render_frame(state, &mut runtime)
-            {
-                send_frame_callbacks(state, &runtime.output);
+            if runtime.session_active && !runtime.frame_in_flight {
+                let outcome = render_frame(state, &mut runtime);
+                post_repaint(outcome, || send_frame_callbacks(state, &runtime.output));
             }
             if let Err(error) = state.display_handle.flush_clients() {
                 tracing::warn!(?error, "failed to flush Wayland clients");
@@ -330,7 +344,7 @@ pub fn init_tty(
     Ok(())
 }
 
-fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) -> bool {
+fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) -> RepaintOutcome {
     let mut elements = match space_render_elements::<_, Window, _>(
         &mut runtime.renderer,
         [&state.space],
@@ -343,14 +357,14 @@ fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) -> bool {
             .collect::<Vec<_>>(),
         Err(error) => {
             tracing::warn!(?error, "failed to collect output render elements");
-            return false;
+            return RepaintOutcome::Failed;
         }
     };
 
     let pointer_location = state.seat.get_pointer().unwrap().current_location();
     let Some(output_geometry) = state.space.output_geometry(&runtime.output) else {
         tracing::warn!("DRM output is not mapped in the compositor space");
-        return false;
+        return RepaintOutcome::Failed;
     };
     match crate::cursor::render_cursor_elements(
         &mut runtime.renderer,
@@ -373,16 +387,16 @@ fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) -> bool {
             Ok(()) => runtime.frame_in_flight = true,
             Err(error) => {
                 tracing::warn!(?error, "failed to queue DRM frame");
-                return false;
+                return RepaintOutcome::Failed;
             }
         },
-        Ok(_) => {}
+        Ok(_) => return RepaintOutcome::NoDamage,
         Err(error) => {
             tracing::warn!(?error, "failed to render DRM frame");
-            return false;
+            return RepaintOutcome::Failed;
         }
     }
-    true
+    RepaintOutcome::Submitted
 }
 
 fn send_frame_callbacks(state: &mut Lucompositor, output: &Output) {
@@ -406,4 +420,25 @@ fn send_frame_callbacks(state: &mut Lucompositor, output: &Output) {
     }
     state.space.refresh();
     state.popups.cleanup();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RepaintOutcome, post_repaint};
+
+    #[test]
+    fn successful_repaint_sends_frame_callbacks_even_without_damage() {
+        for outcome in [RepaintOutcome::Submitted, RepaintOutcome::NoDamage] {
+            let mut callbacks_sent = false;
+            post_repaint(outcome, || callbacks_sent = true);
+            assert!(callbacks_sent, "callbacks not sent for {outcome:?}");
+        }
+    }
+
+    #[test]
+    fn failed_repaint_does_not_send_frame_callbacks() {
+        let mut callbacks_sent = false;
+        post_repaint(RepaintOutcome::Failed, || callbacks_sent = true);
+        assert!(!callbacks_sent);
+    }
 }
