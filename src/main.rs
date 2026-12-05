@@ -6,14 +6,22 @@ mod core;
 mod frames;
 mod wayland;
 
-use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
-use std::env;
+use smithay::reexports::{
+    calloop::{
+        EventLoop,
+        timer::{TimeoutAction, Timer},
+    },
+    wayland_server::Display,
+};
+use std::{env, time::Duration};
 
 pub use compositor::Lucompositor;
 
 use backends::{Backend, select_backend};
 use compositor::{rebuild, spawn};
 use wayland::clipboard;
+
+const SETTINGS_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     init_logging();
@@ -26,6 +34,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut state = Lucompositor::new(&mut event_loop, display)?;
     clipboard::install(&mut event_loop)?;
+
+    // shortcut: polls every 250 ms; watch the GLib context fd instead to avoid the wakeups.
+    event_loop.handle().insert_source(
+        Timer::from_duration(SETTINGS_POLL_INTERVAL),
+        |_, _, state| {
+            state.settings.poll();
+            TimeoutAction::ToDuration(SETTINGS_POLL_INTERVAL)
+        },
+    )?;
 
     match backend {
         Backend::Nested => {

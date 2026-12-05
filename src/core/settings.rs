@@ -1,12 +1,13 @@
-use gio::{Settings, SettingsSchemaSource, prelude::SettingsExt};
+use gio::{Settings, SettingsSchema, SettingsSchemaSource, prelude::SettingsExt};
 use smithay::input::keyboard::{Keysym, xkb};
-use std::{error::Error, io};
+use std::{cell::Cell, error::Error, io, rc::Rc};
 
 const SCHEMA_ID: &str = "org.lunox.compositor";
 
 pub struct CompositorSettings {
     settings: Settings,
     shortcuts: ShortcutBindings,
+    changed: Rc<Cell<bool>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -43,7 +44,7 @@ impl Shortcut {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct ShortcutBindings {
     pub terminal: Option<Shortcut>,
     pub rebuild: Option<Shortcut>,
@@ -54,29 +55,16 @@ pub(crate) struct ShortcutBindings {
 }
 
 impl ShortcutBindings {
-    fn from_settings(settings: &Settings) -> Result<Self, io::Error> {
+    /// `get` returns the raw string stored under a shortcut key.
+    fn from_values(get: impl Fn(&str) -> String) -> Result<Self, io::Error> {
+        let parse = |name: &str| parse_shortcut(name, &get(name));
         let shortcuts = Self {
-            terminal: parse_shortcut(
-                "terminal-shortcut",
-                &settings.string("terminal-shortcut"),
-            )?,
-            rebuild: parse_shortcut("rebuild-shortcut", &settings.string("rebuild-shortcut"))?,
-            close_window: parse_shortcut(
-                "close-window-shortcut",
-                &settings.string("close-window-shortcut"),
-            )?,
-            minimize_window: parse_shortcut(
-                "minimize-window-shortcut",
-                &settings.string("minimize-window-shortcut"),
-            )?,
-            maximize_window: parse_shortcut(
-                "maximize-window-shortcut",
-                &settings.string("maximize-window-shortcut"),
-            )?,
-            fullscreen_window: parse_shortcut(
-                "fullscreen-window-shortcut",
-                &settings.string("fullscreen-window-shortcut"),
-            )?,
+            terminal: parse("terminal-shortcut")?,
+            rebuild: parse("rebuild-shortcut")?,
+            close_window: parse("close-window-shortcut")?,
+            minimize_window: parse("minimize-window-shortcut")?,
+            maximize_window: parse("maximize-window-shortcut")?,
+            fullscreen_window: parse("fullscreen-window-shortcut")?,
         };
         validate_shortcuts(&[
             ("terminal-shortcut", shortcuts.terminal),
@@ -87,6 +75,20 @@ impl ShortcutBindings {
             ("fullscreen-window-shortcut", shortcuts.fullscreen_window),
         ])?;
         Ok(shortcuts)
+    }
+
+    /// Bad user values must never stop a session from starting: use the schema defaults.
+    fn load(settings: &Settings) -> Self {
+        Self::from_values(|key| settings.string(key).to_string()).unwrap_or_else(|error| {
+            tracing::warn!(%error, "invalid shortcut settings; using the defaults");
+            let default = |key: &str| {
+                settings
+                    .default_value(key)
+                    .and_then(|value| value.get::<String>())
+                    .unwrap_or_default()
+            };
+            Self::from_values(default).unwrap_or_default()
+        })
     }
 }
 
@@ -111,28 +113,38 @@ impl OutputModeSettings {
 
 impl CompositorSettings {
     pub fn new() -> Result<Self, Box<dyn Error>> {
-        let parent = SettingsSchemaSource::default();
-        let source = SettingsSchemaSource::from_directory(
-            env!("LUCOMPOSITOR_SCHEMA_DIR"),
-            parent.as_ref(),
-            false,
-        )?;
-        let schema = source.lookup(SCHEMA_ID, true).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("GSettings schema {SCHEMA_ID} was not compiled"),
-            )
-        })?;
+        let schema = find_schema()?;
+        Ok(Self::from_settings(Settings::new_full(
+            &schema,
+            None::<&gio::SettingsBackend>,
+            None,
+        )))
+    }
 
-        let settings = Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
-        let shortcuts = ShortcutBindings::from_settings(&settings)?;
-        parse_hex_color(&settings.string("fallback-color"))?;
-        validate_output_scale(settings.double("output-scale"))?;
-
-        Ok(Self {
+    fn from_settings(settings: Settings) -> Self {
+        let changed = Rc::new(Cell::new(false));
+        let flag = changed.clone();
+        settings.connect_changed(None, move |_, _| flag.set(true));
+        Self {
+            shortcuts: ShortcutBindings::load(&settings),
             settings,
-            shortcuts,
-        })
+            changed,
+        }
+    }
+
+    /// Re-read cached values if GSettings reported a change since the last call.
+    fn reload_if_changed(&mut self) {
+        if self.changed.replace(false) {
+            self.shortcuts = ShortcutBindings::load(&self.settings);
+        }
+    }
+
+    /// Deliver pending GSettings notifications and apply them. GSettings signals
+    /// run on the GLib main context, which the calloop event loop never iterates.
+    pub fn poll(&mut self) {
+        let context = gio::glib::MainContext::default();
+        while context.iteration(false) {}
+        self.reload_if_changed();
     }
 
     pub(crate) fn shortcuts(&self) -> ShortcutBindings {
@@ -160,9 +172,35 @@ impl CompositorSettings {
         validate_output_scale(scale).unwrap_or(1.0)
     }
 
-    pub fn fallback_color(&self) -> Result<[f32; 4], io::Error> {
-        parse_hex_color(&self.settings.string("fallback-color"))
+    pub fn fallback_color(&self) -> [f32; 4] {
+        parse_hex_color(&self.settings.string("fallback-color")).unwrap_or_else(|error| {
+            tracing::warn!(%error, "invalid fallback-color; using black");
+            [0.0, 0.0, 0.0, 1.0]
+        })
     }
+}
+
+/// Prefer the installed schema (the one luconf edits); fall back to the schema
+/// compiled into the build directory so `cargo run` works before installing.
+fn find_schema() -> Result<SettingsSchema, Box<dyn Error>> {
+    let default_source = SettingsSchemaSource::default();
+    if let Some(schema) = default_source
+        .as_ref()
+        .and_then(|source| source.lookup(SCHEMA_ID, true))
+    {
+        return Ok(schema);
+    }
+    let source = SettingsSchemaSource::from_directory(
+        env!("LUCOMPOSITOR_SCHEMA_DIR"),
+        default_source.as_ref(),
+        false,
+    )?;
+    Ok(source.lookup(SCHEMA_ID, true).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("GSettings schema {SCHEMA_ID} was not compiled"),
+        )
+    })?)
 }
 
 fn parse_shortcut(name: &str, value: &str) -> Result<Option<Shortcut>, io::Error> {
@@ -286,10 +324,46 @@ fn parse_hex_color(value: &str) -> Result<[f32; 4], io::Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        OutputModeSettings, parse_hex_color, parse_shortcut, validate_output_scale,
-        validate_shortcuts,
+        CompositorSettings, OutputModeSettings, SCHEMA_ID, ShortcutBindings, find_schema,
+        parse_hex_color, parse_shortcut, validate_output_scale, validate_shortcuts,
     };
+    use gio::{Settings, prelude::SettingsExt};
     use smithay::input::keyboard::Keysym;
+
+    /// Settings backed by memory, so tests never touch the user's dconf database.
+    fn memory_settings() -> Settings {
+        let backend = gio::functions::memory_settings_backend_new();
+        Settings::new_full(&find_schema().unwrap(), Some(&backend), None)
+    }
+
+    #[test]
+    fn schema_defaults_are_valid_shortcuts() {
+        let settings = memory_settings();
+        assert_eq!(settings.schema_id(), Some(SCHEMA_ID.into()));
+        assert!(ShortcutBindings::from_values(|key| settings.string(key).to_string()).is_ok());
+    }
+
+    #[test]
+    fn invalid_shortcut_falls_back_to_defaults() {
+        let settings = memory_settings();
+        settings.set_string("close-window-shortcut", "<Meta>nonsense").unwrap();
+
+        let shortcuts = ShortcutBindings::load(&settings);
+
+        let close = shortcuts.close_window.expect("default close shortcut");
+        assert!(close.matches(Keysym::q, true, false, false, false));
+    }
+
+    #[test]
+    fn reload_applies_changed_shortcut() {
+        let mut settings = CompositorSettings::from_settings(memory_settings());
+        settings.settings.set_string("close-window-shortcut", "<Super>w").unwrap();
+
+        settings.poll();
+
+        let close = settings.shortcuts().close_window.expect("close shortcut");
+        assert!(close.matches(Keysym::w, true, false, false, false));
+    }
 
     #[test]
     fn parses_fallback_color_as_normalized_rgb() {

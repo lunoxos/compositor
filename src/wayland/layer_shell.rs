@@ -62,6 +62,7 @@ impl WlrLayerShellHandler for Lucompositor {
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
         // Find which output's map contains this surface and unmap it.
+        let mut unmapped_from = None;
         for output in self.space.outputs() {
             let mut map = layer_map_for_output(output);
             let layer = map
@@ -72,8 +73,13 @@ impl WlrLayerShellHandler for Lucompositor {
             if let Some(layer) = layer {
                 map.unmap_layer(&layer);
                 tracing::info!("layer surface unmapped from output {:?}", output.name());
+                unmapped_from = Some(output.clone());
                 break;
             }
+        }
+        // The panel is gone: maximized windows can use its space again.
+        if let Some(output) = unmapped_from {
+            self.resize_maximized_windows_for_output(&output);
         }
     }
 }

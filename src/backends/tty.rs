@@ -231,7 +231,7 @@ pub fn init_tty(
         output,
         drm_output,
         renderer,
-        fallback_color: state.settings.fallback_color()?,
+        fallback_color: state.settings.fallback_color(),
         frame_in_flight: false,
         session_active: true,
     }));

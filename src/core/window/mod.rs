@@ -2,7 +2,7 @@ pub mod grabs;
 
 use smithay::{
     backend::input::InputTime,
-    desktop::{Space, Window},
+    desktop::{Space, Window, layer_map_for_output},
     input::pointer::MotionEvent,
     output::Output,
     reexports::{
@@ -68,6 +68,16 @@ impl Lucompositor {
             .and_then(|output| self.space.output_geometry(&output))
     }
 
+    /// Output area left after layer-shell exclusive zones (panels), in space coordinates.
+    pub(crate) fn usable_geometry_for_output(
+        &self,
+        output: &Output,
+    ) -> Option<Rectangle<i32, Logical>> {
+        let geometry = self.space.output_geometry(output)?;
+        let zone = layer_map_for_output(output).non_exclusive_zone();
+        Some(Rectangle::new(geometry.loc + zone.loc, zone.size))
+    }
+
     pub(crate) fn map_new_window(&mut self, surface: ToplevelSurface) {
         let window = Window::new_wayland_window(surface);
         let output = self
@@ -83,7 +93,8 @@ impl Lucompositor {
                 (0, 0).into()
             }
         };
-        self.space.map_element(window, location, false);
+        self.space.map_element(window.clone(), location, false);
+        self.focus_window_from_pointer(window, SERIAL_COUNTER.next_serial());
     }
 
     pub(crate) fn maximize_window(&mut self, surface: &ToplevelSurface) {
@@ -97,7 +108,10 @@ impl Lucompositor {
         let Some(location) = self.space.element_location(&window) else {
             return;
         };
-        let Some(output_geometry) = self.output_geometry_for_window(&window) else {
+        let Some(output_geometry) = self
+            .output_for_window(&window)
+            .and_then(|output| self.usable_geometry_for_output(&output))
+        else {
             return;
         };
 
@@ -403,10 +417,25 @@ impl Lucompositor {
         };
         keyboard.set_focus(self, Some(toplevel.wl_surface().clone()), serial);
         self.space.elements().for_each(|window| {
-            if let Some(toplevel) = window.toplevel() {
+            // The initial configure of a new window is sent from its first commit.
+            if let Some(toplevel) = window.toplevel().filter(|t| t.is_initial_configure_sent()) {
                 toplevel.send_pending_configure();
             }
         });
+        self.sync_foreign_activated(Some(toplevel.wl_surface()));
+    }
+
+    /// Tell foreign-toplevel clients (the taskbar) which window is active.
+    fn sync_foreign_activated(&mut self, active: Option<&WlSurface>) {
+        let surfaces: Vec<_> = self
+            .space
+            .elements()
+            .filter_map(|window| window.toplevel().map(|toplevel| toplevel.wl_surface().clone()))
+            .collect();
+        for surface in surfaces {
+            let activated = Some(&surface) == active;
+            self.foreign_toplevel_state.set_activated(&surface, activated);
+        }
     }
 
     pub(crate) fn clear_window_focus(&mut self, serial: Serial) {
@@ -420,10 +449,11 @@ impl Lucompositor {
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, Option::<WlSurface>::None, serial);
         }
+        self.sync_foreign_activated(None);
     }
 
     pub(crate) fn resize_maximized_windows_for_output(&mut self, output: &Output) {
-        let Some(output_geometry) = self.space.output_geometry(output) else {
+        let Some(output_geometry) = self.usable_geometry_for_output(output) else {
             return;
         };
         let windows: Vec<_> = self.space.elements().cloned().collect();

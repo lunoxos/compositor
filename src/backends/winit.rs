@@ -51,7 +51,7 @@ pub fn init_winit(
     output.set_preferred(mode);
 
     state.space.map_output(&output, (0, 0));
-    let fallback_color = state.settings.fallback_color()?;
+    let fallback_color = state.settings.fallback_color();
 
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
 
@@ -74,6 +74,8 @@ pub fn init_winit(
                 for layer in layer_map.layers() {
                     layer.layer_surface().send_configure();
                 }
+                // The resize below locks the layer map again.
+                drop(layer_map);
 
                 state.resize_maximized_windows_for_output(&output);
             }

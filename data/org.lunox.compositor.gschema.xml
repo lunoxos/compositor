@@ -25,7 +25,7 @@
       <summary>Optional shortcut to toggle fullscreen; empty disables it</summary>
     </key>
     <key name="drag-threshold" type="u">
-      <default>8</default>
+      <default>38</default>
       <range min="0" max="128"/>
       <summary>Pointer movement required to start a window drag</summary>
     </key>
