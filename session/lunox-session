@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Lunox session entry point, started by the display manager (see lunox.desktop).
+
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=Lunox
+export XDG_SESSION_DESKTOP=lunox
+# The display manager sets no WAYLAND_DISPLAY: tell the compositor it owns the session.
+export LUNOX_BACKEND=tty
+
+# Developer overrides: binary paths, PATH, RUST_LOG, LUNOX_REBUILD_CMD.
+config="${XDG_CONFIG_HOME:-$HOME/.config}/lunox/session.env"
+# shellcheck source=/dev/null
+[ -r "$config" ] && . "$config"
+
+compositor="${LUCOMPOSITOR_BIN:-lucompositor}"
+shell="${LUSHELL_BIN:-lushell}"
+REBUILD_REQUEST_STATUS=75 # keep in sync with compositor/rebuild.rs
+
+while true; do
+    "$compositor" --command "$shell"
+    status=$?
+    # Anything but a rebuild request ends the session (0 = quit shortcut).
+    [ "$status" -eq "$REBUILD_REQUEST_STATUS" ] || exit "$status"
+    if [ -n "${LUNOX_REBUILD_CMD:-}" ]; then
+        sh -c "$LUNOX_REBUILD_CMD" || echo "lunox-session: rebuild failed; restarting the old binary" >&2
+    fi
+done

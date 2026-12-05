@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Lunox
+Comment=Lunox desktop session
+Exec=lunox-session
+TryExec=lunox-session
+Type=Application
+DesktopNames=Lunox

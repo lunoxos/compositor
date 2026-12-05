@@ -67,6 +67,12 @@ impl Lucompositor {
                             return FilterResult::Intercept(());
                         }
 
+                        if key_state == KeyState::Pressed && matches_shortcut(shortcuts.quit) {
+                            state.shortcut_keys.insert(keycode);
+                            state.quit_session();
+                            return FilterResult::Intercept(());
+                        }
+
                         if key_state == KeyState::Pressed
                             && matches_shortcut(shortcuts.close_window)
                         {

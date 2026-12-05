@@ -28,3 +28,24 @@ pub fn spawn_command(command: &str) {
         let _ = Command::new(&command).status();
     });
 }
+
+/// Publish the compositor's socket to D-Bus-activated and systemd user services
+/// (portals, notification daemons, ...). Failure is logged, never fatal.
+pub fn import_session_environment() {
+    std::thread::spawn(|| {
+        let result = Command::new("dbus-update-activation-environment")
+            .args([
+                "--systemd",
+                "WAYLAND_DISPLAY",
+                "XDG_CURRENT_DESKTOP",
+                "XDG_SESSION_TYPE",
+                "XDG_SESSION_DESKTOP",
+            ])
+            .status();
+        match result {
+            Ok(status) if status.success() => {}
+            Ok(status) => tracing::warn!(%status, "dbus-update-activation-environment failed"),
+            Err(error) => tracing::warn!(%error, "could not run dbus-update-activation-environment"),
+        }
+    });
+}

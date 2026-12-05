@@ -44,6 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
 
+    let owns_session = backend == Backend::Tty;
     match backend {
         Backend::Nested => {
             tracing::info!("Starting nested compositor inside the current Wayland session");
@@ -58,6 +59,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Set WAYLAND_DISPLAY to our socket name, so child processes connect to Lucompositor rather
     // than the host compositor.
     unsafe { std::env::set_var("WAYLAND_DISPLAY", &state.socket_name) };
+    // Only when we own the session: a nested run must not redirect the host session's apps here.
+    if owns_session {
+        spawn::import_session_environment();
+    }
 
     // Spawn a test client that will run under Lucompositor.
     spawn_client();

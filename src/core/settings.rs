@@ -48,6 +48,7 @@ impl Shortcut {
 pub(crate) struct ShortcutBindings {
     pub terminal: Option<Shortcut>,
     pub rebuild: Option<Shortcut>,
+    pub quit: Option<Shortcut>,
     pub close_window: Option<Shortcut>,
     pub minimize_window: Option<Shortcut>,
     pub maximize_window: Option<Shortcut>,
@@ -61,6 +62,7 @@ impl ShortcutBindings {
         let shortcuts = Self {
             terminal: parse("terminal-shortcut")?,
             rebuild: parse("rebuild-shortcut")?,
+            quit: parse("quit-shortcut")?,
             close_window: parse("close-window-shortcut")?,
             minimize_window: parse("minimize-window-shortcut")?,
             maximize_window: parse("maximize-window-shortcut")?,

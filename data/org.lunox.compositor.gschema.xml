@@ -8,6 +8,10 @@
       <default>'&lt;Super&gt;r'</default>
       <summary>Shortcut to rebuild the compositor; empty disables it</summary>
     </key>
+    <key name="quit-shortcut" type="s">
+      <default>'&lt;Ctrl&gt;&lt;Alt&gt;BackSpace'</default>
+      <summary>Shortcut to end the session; empty disables it</summary>
+    </key>
     <key name="close-window-shortcut" type="s">
       <default>'&lt;Super&gt;q'</default>
       <summary>Shortcut to request closing the focused window; empty disables it</summary>

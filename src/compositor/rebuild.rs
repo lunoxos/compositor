@@ -9,3 +9,11 @@ impl Lucompositor {
         self.loop_signal.stop();
     }
 }
+
+impl Lucompositor {
+    /// Stop the event loop and exit with status 0, which ends the display-manager session.
+    pub fn quit_session(&mut self) {
+        tracing::info!("quit shortcut pressed; ending the session");
+        self.loop_signal.stop();
+    }
+}
