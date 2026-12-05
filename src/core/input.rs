@@ -234,7 +234,10 @@ impl Lucompositor {
                 let button = event.button_code();
                 let button_state = event.state();
 
-                if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
+                // Clicking a panel (taskbar) must not change which window is active,
+                // or "click the active window's button to minimize it" could never work.
+                let over_panel = self.layer_surface_under(pointer.current_location()).is_some();
+                if ButtonState::Pressed == button_state && !pointer.is_grabbed() && !over_panel {
                     if let Some((window, _loc)) = self
                         .space
                         .element_under(pointer.current_location())

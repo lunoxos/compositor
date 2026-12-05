@@ -187,8 +187,11 @@ impl Lucompositor {
         Ok(socket_name)
     }
 
-    pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
-        // Check layer surfaces first (Top and Overlay layers take priority).
+    /// The surface of a Top or Overlay layer surface (a panel) under `pos`, if any.
+    pub fn layer_surface_under(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
         for output in self.space.outputs() {
             let Some(output_geometry) = self.space.output_geometry(output) else {
                 continue;
@@ -215,6 +218,14 @@ impl Lucompositor {
                     }
                 }
             }
+        }
+        None
+    }
+
+    pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+        // Panels (Top and Overlay layers) take priority over windows.
+        if let Some(hit) = self.layer_surface_under(pos) {
+            return Some(hit);
         }
 
         // Fall back to normal windows in Space.

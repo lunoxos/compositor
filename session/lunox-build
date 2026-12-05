@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Build the shell and the compositor from sibling checkouts: <root>/shell and <root>/compositor.
+set -euo pipefail
+
+root="${LUNOX_DEV_ROOT:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)}"
+cargo build --manifest-path "$root/shell/Cargo.toml"
+cargo build --manifest-path "$root/compositor/Cargo.toml"
