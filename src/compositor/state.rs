@@ -59,6 +59,8 @@ pub struct Lucompositor {
     pub primary_selection_state: PrimarySelectionState,
     pub popups: PopupManager,
     pub popup_grab: Option<PopupGrab<Lucompositor>>,
+    /// The window to give keyboard focus back to when a panel popup (the app menu) closes.
+    pub popup_return_focus: Option<WlSurface>,
 
     pub seat: Seat<Self>,
     pub shortcut_keys: HashSet<Keycode>,
@@ -135,6 +137,7 @@ impl Lucompositor {
             primary_selection_state,
             popups,
             popup_grab: None,
+            popup_return_focus: None,
             layer_shell_state,
             seat,
             shortcut_keys: HashSet::new(),

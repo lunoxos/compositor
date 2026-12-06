@@ -1,8 +1,9 @@
 use smithay::{
-    desktop::{LayerSurface as DesktopLayerSurface, layer_map_for_output},
+    desktop::{LayerSurface as DesktopLayerSurface, PopupKind, layer_map_for_output},
     reexports::wayland_server::protocol::wl_output::WlOutput,
-    wayland::shell::wlr_layer::{
-        Layer, LayerSurface, WlrLayerShellHandler, WlrLayerShellState,
+    wayland::shell::{
+        wlr_layer::{Layer, LayerSurface, WlrLayerShellHandler, WlrLayerShellState},
+        xdg::PopupSurface,
     },
 };
 
@@ -58,6 +59,14 @@ impl WlrLayerShellHandler for Lucompositor {
             layer,
             output.name()
         );
+    }
+
+    /// Popups of layer surfaces (a panel's menu) are tracked like window popups.
+    fn new_popup(&mut self, _parent: LayerSurface, popup: PopupSurface) {
+        self.unconstrain_popup(&popup);
+        if let Err(error) = self.popups.track_popup(PopupKind::Xdg(popup)) {
+            tracing::warn!(?error, "failed to track layer popup");
+        }
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {

@@ -1,7 +1,8 @@
 use smithay::{
     desktop::{
         PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy, Space,
-        Window, find_popup_root_surface, get_popup_toplevel_coords,
+        Window, WindowSurfaceType, find_popup_root_surface, get_popup_toplevel_coords,
+        layer_map_for_output,
     },
     input::{
         Seat,
@@ -170,6 +171,10 @@ impl XdgShellHandler for Lucompositor {
         }
     }
 
+    fn popup_destroyed(&mut self, surface: PopupSurface) {
+        self.return_focus_after_panel_popup(&surface);
+    }
+
     fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
         let Some(seat) = Seat::from_resource(&seat) else {
             tracing::warn!("ignoring popup grab for an unknown seat");
@@ -186,6 +191,10 @@ impl XdgShellHandler for Lucompositor {
                 return;
             }
         };
+
+        // A grab rooted at a panel (the app menu) starts from the window that has keyboard focus.
+        let starts_panel_grab = self.window_for_surface(&root).is_none()
+            && self.popup_grab.as_ref().is_none_or(|grab| grab.has_ended());
 
         let mut grab = match self.popups.grab_popup(root, popup, &seat, serial) {
             Ok(grab) => grab,
@@ -233,6 +242,11 @@ impl XdgShellHandler for Lucompositor {
         self.popup_grab = Some(grab.clone());
 
         if let Some(keyboard) = keyboard {
+            if starts_panel_grab {
+                self.popup_return_focus = keyboard
+                    .current_focus()
+                    .filter(|focus| self.window_for_surface(focus).is_some());
+            }
             if keyboard.is_grabbed()
                 && !keyboard.has_grab(serial)
                 && !keyboard.has_grab(previous_serial)
@@ -334,7 +348,38 @@ impl Lucompositor {
             })
     }
 
+    /// When the outermost popup of a panel grab (the app menu) closes, give keyboard focus back
+    /// to the window that had it. Smithay would hand it to the panel, which takes no keyboard input.
+    fn return_focus_after_panel_popup(&mut self, popup: &PopupSurface) {
+        // Smithay still counts the popup as active inside its destroy callback, so `has_ended()`
+        // cannot be used: check that the popup's parent is the panel and not another popup.
+        let is_outermost = popup
+            .get_parent_surface()
+            .is_some_and(|parent| self.popups.find_popup(&parent).is_none());
+        if !is_outermost {
+            return;
+        }
+        let Some(previous) = self.popup_return_focus.take() else {
+            return;
+        };
+
+        // A keyboard grab ignores focus changes until it has ended, so release it first.
+        if let Some(grab) = self.popup_grab.take()
+            && let Some(keyboard) = self.seat.get_keyboard()
+            && keyboard.has_grab(grab.serial())
+        {
+            keyboard.unset_grab(self);
+        }
+        if previous.is_alive() && self.window_for_surface(&previous).is_some() {
+            self.focus_window(&previous);
+        } else {
+            self.focus_topmost_window();
+        }
+    }
+
     pub(crate) fn dismiss_popup_grab(&mut self, serial: Serial) {
+        // Whoever dismisses the grab (a click, a new focus) decides where focus goes next.
+        self.popup_return_focus = None;
         let Some(mut grab) = self.popup_grab.take() else {
             return;
         };
@@ -358,24 +403,42 @@ impl Lucompositor {
         }
     }
 
-    fn unconstrain_popup(&self, popup: &PopupSurface) {
+    /// Where a popup's root surface (a window or a layer surface) is, and the output it is on,
+    /// both in global coordinates.
+    fn popup_root_geometry(
+        &self,
+        root: &WlSurface,
+    ) -> Option<(Rectangle<i32, Logical>, Rectangle<i32, Logical>)> {
+        if let Some(window) = self.window_for_surface(root) {
+            return Some((
+                self.space.element_geometry(&window)?,
+                self.output_geometry_for_window(&window)?,
+            ));
+        }
+        self.space.outputs().find_map(|output| {
+            let map = layer_map_for_output(output);
+            let layer = map.layer_for_surface(root, WindowSurfaceType::TOPLEVEL)?;
+            let layer_geometry = map.layer_geometry(layer)?;
+            let output_geometry = self.space.output_geometry(output)?;
+            Some((
+                Rectangle::new(output_geometry.loc + layer_geometry.loc, layer_geometry.size),
+                output_geometry,
+            ))
+        })
+    }
+
+    pub(crate) fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
             return;
         };
-        let Some(window) = self.window_for_surface(&root) else {
-            return;
-        };
-        let Some(window_geo) = self.space.element_geometry(&window) else {
-            return;
-        };
-        let Some(output_geo) = self.output_geometry_for_window(&window) else {
+        let Some((root_geometry, output_geometry)) = self.popup_root_geometry(&root) else {
             return;
         };
 
         // The target geometry for the positioner should be relative to its parent's geometry.
-        let mut target = output_geo;
+        let mut target = output_geometry;
         target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
-        target.loc -= window_geo.loc;
+        target.loc -= root_geometry.loc;
 
         popup.with_pending_state(|state| {
             state.geometry = state.positioner.get_unconstrained_geometry(target);
