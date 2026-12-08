@@ -4,7 +4,7 @@ use smithay::{
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
-        keyboard::FilterResult,
+        keyboard::{FilterResult, Keysym},
         pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
     },
     utils::SERIAL_COUNTER,
@@ -13,7 +13,7 @@ use smithay::{
 
 use crate::{
     compositor::{Lucompositor, spawn},
-    core::keybindings::{Action, Binding},
+    core::keybindings::{Action, Binding, Shortcut},
 };
 
 impl Lucompositor {
@@ -39,12 +39,20 @@ impl Lucompositor {
                         if state.shortcut_keys.contains(&keycode) {
                             if key_state == KeyState::Released {
                                 state.shortcut_keys.remove(&keycode);
+                                if state.switcher_should_commit(modifiers) {
+                                    state.commit_window_switcher();
+                                }
                             }
                             return FilterResult::Intercept(());
                         }
 
+                        if key_state == KeyState::Released && state.switcher_should_commit(modifiers) {
+                            state.commit_window_switcher();
+                            return FilterResult::Forward;
+                        }
+
                         if key_state == KeyState::Pressed
-                            && let Some(binding) = bindings.find(
+                            && let Some((shortcut, binding)) = bindings.find_entry(
                                 key.modified_sym(),
                                 modifiers.logo,
                                 modifiers.ctrl,
@@ -53,8 +61,34 @@ impl Lucompositor {
                             )
                         {
                             state.shortcut_keys.insert(keycode);
-                            state.run_binding(binding);
+                            state.run_binding(binding, Some(shortcut));
                             return FilterResult::Intercept(());
+                        }
+
+                        if state.is_window_switcher_open() && key_state == KeyState::Pressed {
+                            match key.modified_sym() {
+                                Keysym::Escape => {
+                                    state.shortcut_keys.insert(keycode);
+                                    state.cancel_window_switcher();
+                                    return FilterResult::Intercept(());
+                                }
+                                Keysym::Return | Keysym::KP_Enter => {
+                                    state.shortcut_keys.insert(keycode);
+                                    state.commit_window_switcher();
+                                    return FilterResult::Intercept(());
+                                }
+                                Keysym::Left | Keysym::Up => {
+                                    state.shortcut_keys.insert(keycode);
+                                    state.step_window_switcher(-1);
+                                    return FilterResult::Intercept(());
+                                }
+                                Keysym::Right | Keysym::Down => {
+                                    state.shortcut_keys.insert(keycode);
+                                    state.step_window_switcher(1);
+                                    return FilterResult::Intercept(());
+                                }
+                                _ => {}
+                            }
                         }
 
                         FilterResult::Forward
@@ -243,7 +277,7 @@ impl Lucompositor {
 }
 
 impl Lucompositor {
-    fn run_binding(&mut self, binding: &Binding) {
+    fn run_binding(&mut self, binding: &Binding, shortcut: Option<Shortcut>) {
         let action = match binding {
             Binding::Command(command) => return spawn::spawn_shell_command(command),
             Binding::Action(action) => action,
@@ -280,6 +314,8 @@ impl Lucompositor {
                     }
                 }
             }
+            Action::SwitchWindows => self.trigger_window_switcher(1, shortcut),
+            Action::SwitchWindowsBackward => self.trigger_window_switcher(-1, shortcut),
         }
     }
 }

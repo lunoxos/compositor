@@ -114,9 +114,21 @@ impl XdgShellHandler for Lucompositor {
             let Some(window) = self.window_for_surface(wl_surface) else {
                 return;
             };
+            let window = if self.settings.attach_modal_dialogs() {
+                self.root_parent_window(&window)
+            } else {
+                window
+            };
+            if window
+                .toplevel()
+                .is_some_and(|t| self.fullscreen_windows.contains_key(t.wl_surface()))
+            {
+                return;
+            }
             let Some(initial_window_location) = self.space.element_location(&window) else {
                 return;
             };
+            self.raise_with_attached(&window);
 
             let grab = MoveSurfaceGrab {
                 start_data,

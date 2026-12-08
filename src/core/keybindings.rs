@@ -28,6 +28,18 @@ impl Shortcut {
             && self.shift == shift
     }
 
+    pub(crate) fn logo(self) -> bool {
+        self.logo
+    }
+
+    pub(crate) fn ctrl(self) -> bool {
+        self.ctrl
+    }
+
+    pub(crate) fn alt(self) -> bool {
+        self.alt
+    }
+
     fn conflicts_with(self, other: Self) -> bool {
         self.matches(other.key, other.logo, other.ctrl, other.alt, other.shift)
     }
@@ -44,10 +56,12 @@ pub(crate) enum Action {
     MinimizeWindow,
     MaximizeWindow,
     FullscreenWindow,
+    SwitchWindows,
+    SwitchWindowsBackward,
 }
 
 impl Action {
-    pub(crate) const ALL: [Action; 7] = [
+    pub(crate) const ALL: [Action; 9] = [
         Action::Terminal,
         Action::Rebuild,
         Action::Quit,
@@ -55,6 +69,8 @@ impl Action {
         Action::MinimizeWindow,
         Action::MaximizeWindow,
         Action::FullscreenWindow,
+        Action::SwitchWindows,
+        Action::SwitchWindowsBackward,
     ];
 
     /// The schema key holding this action's shortcuts.
@@ -67,6 +83,8 @@ impl Action {
             Action::MinimizeWindow => "minimize-window",
             Action::MaximizeWindow => "maximize-window",
             Action::FullscreenWindow => "fullscreen-window",
+            Action::SwitchWindows => "switch-windows",
+            Action::SwitchWindowsBackward => "switch-windows-backward",
         }
     }
 }
@@ -136,6 +154,7 @@ impl Keybindings {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn find(
         &self,
         key: Keysym,
@@ -144,10 +163,22 @@ impl Keybindings {
         alt: bool,
         shift: bool,
     ) -> Option<&Binding> {
+        self.find_entry(key, logo, ctrl, alt, shift)
+            .map(|(_, binding)| binding)
+    }
+
+    pub(crate) fn find_entry(
+        &self,
+        key: Keysym,
+        logo: bool,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+    ) -> Option<(Shortcut, &Binding)> {
         self.entries
             .iter()
             .find(|(shortcut, _)| shortcut.matches(key, logo, ctrl, alt, shift))
-            .map(|(_, binding)| binding)
+            .map(|(shortcut, binding)| (*shortcut, binding))
     }
 }
 
@@ -199,8 +230,19 @@ pub(crate) fn parse_shortcut(name: &str, value: &str) -> Result<Option<Shortcut>
     }))
 }
 
+const KEYSYM_TAB: u32 = 0xff09;
+const KEYSYM_ISO_LEFT_TAB: u32 = 0xfe20;
+
 fn same_keysym(left: Keysym, right: Keysym) -> bool {
-    ascii_uppercase(left.raw()) == ascii_uppercase(right.raw())
+    normalize_keysym(left.raw()) == normalize_keysym(right.raw())
+}
+
+fn normalize_keysym(keysym: u32) -> u32 {
+    if keysym == KEYSYM_ISO_LEFT_TAB {
+        KEYSYM_TAB
+    } else {
+        ascii_uppercase(keysym)
+    }
 }
 
 fn ascii_uppercase(keysym: u32) -> u32 {
@@ -329,5 +371,18 @@ mod tests {
         let table = Keybindings::build(&[], &[custom("c1", "  ", &["<Super>b"])]);
 
         assert!(table.find(Keysym::b, true, false, false, false).is_none());
+    }
+
+    #[test]
+    fn shift_tab_matches_iso_left_tab() {
+        let table = Keybindings::build(
+            &[(Action::SwitchWindowsBackward, strings(&["<Alt><Shift>Tab"]))],
+            &[],
+        );
+
+        assert_eq!(
+            table.find(Keysym::ISO_Left_Tab, false, false, true, true),
+            Some(&Binding::Action(Action::SwitchWindowsBackward))
+        );
     }
 }

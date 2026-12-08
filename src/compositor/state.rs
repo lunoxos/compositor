@@ -33,6 +33,7 @@ use crate::{
         settings::CompositorSettings,
         window::{FullscreenWindow, MinimizedWindow},
     },
+    compositor::switcher::SwitcherState,
     frames::cursor::default_pointer_buffer,
     wayland::{
         clipboard::ClipboardCapture,
@@ -71,6 +72,7 @@ pub struct Lucompositor {
     pub maximized_windows: HashMap<WlSurface, Rectangle<i32, Logical>>,
     pub minimized_windows: HashMap<WlSurface, MinimizedWindow>,
     pub fullscreen_windows: HashMap<WlSurface, FullscreenWindow>,
+    pub window_parents: HashMap<WlSurface, Option<WlSurface>>,
     pub foreign_toplevel_state: ForeignToplevelManagementState,
     pub settings: CompositorSettings,
     pub cursor_status: CursorImageStatus,
@@ -78,6 +80,8 @@ pub struct Lucompositor {
     pub rebuild_requested: bool,
     pub(crate) pending_clipboard_mime: Option<String>,
     pub(crate) clipboard_capture: Option<ClipboardCapture>,
+    pub window_mru: Vec<WlSurface>,
+    pub(crate) switcher: SwitcherState,
 }
 
 impl Lucompositor {
@@ -150,6 +154,7 @@ impl Lucompositor {
             maximized_windows: HashMap::new(),
             minimized_windows: HashMap::new(),
             fullscreen_windows: HashMap::new(),
+            window_parents: HashMap::new(),
             foreign_toplevel_state,
             settings,
             cursor_status: CursorImageStatus::default_named(),
@@ -157,6 +162,8 @@ impl Lucompositor {
             rebuild_requested: false,
             pending_clipboard_mime: None,
             clipboard_capture: None,
+            window_mru: Vec::new(),
+            switcher: SwitcherState::default(),
         })
     }
 

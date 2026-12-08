@@ -144,6 +144,10 @@ impl CompositorSettings {
         self.settings.boolean("unmaximize-on-drag")
     }
 
+    pub fn attach_modal_dialogs(&self) -> bool {
+        self.settings.boolean("attach-modal-dialogs")
+    }
+
     pub fn output_mode(&self) -> OutputModeSettings {
         OutputModeSettings {
             width: self.settings.uint("output-width"),
@@ -380,6 +384,18 @@ mod tests {
 
         settings.settings.set_string("window-placement", "cascade").unwrap();
         assert_eq!(settings.window_placement(), PlacementPolicy::Cascade);
+    }
+
+    #[test]
+    fn attach_modal_dialogs_defaults_to_true_and_follows_the_setting() {
+        let (settings, _) = memory_settings();
+        assert!(settings.attach_modal_dialogs());
+
+        settings
+            .settings
+            .set_boolean("attach-modal-dialogs", false)
+            .unwrap();
+        assert!(!settings.attach_modal_dialogs());
     }
 
     #[test]

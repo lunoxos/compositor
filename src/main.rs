@@ -18,7 +18,7 @@ use std::{env, time::Duration};
 pub use compositor::Lucompositor;
 
 use backends::{Backend, select_backend};
-use compositor::{rebuild, spawn};
+use compositor::{rebuild, spawn, switcher};
 use wayland::clipboard;
 
 const SETTINGS_POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -34,6 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut state = Lucompositor::new(&mut event_loop, display)?;
     clipboard::install(&mut event_loop)?;
+    switcher::install(&mut event_loop, &mut state)?;
 
     // shortcut: polls every 250 ms; watch the GLib context fd instead to avoid the wakeups.
     event_loop.handle().insert_source(

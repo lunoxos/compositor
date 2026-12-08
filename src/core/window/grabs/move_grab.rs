@@ -60,9 +60,16 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
             }
         }
 
-        let new_location = self.initial_window_location.to_f64() + delta;
+        let old_location = data.space.element_location(&self.window);
+        let new_location = (self.initial_window_location.to_f64() + delta).to_i32_round();
         data.space
-            .map_element(self.window.clone(), new_location.to_i32_round(), true);
+            .map_element(self.window.clone(), new_location, true);
+        if data.settings.attach_modal_dialogs() {
+            if let Some(old_location) = old_location {
+                data.move_attached_descendants(&self.window, new_location - old_location);
+            }
+            data.raise_with_attached(&self.window);
+        }
     }
 
     fn relative_motion(

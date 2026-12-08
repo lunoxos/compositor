@@ -23,6 +23,11 @@
       <default>true</default>
       <summary>Restore maximized windows when dragging them</summary>
     </key>
+    <key name="attach-modal-dialogs" type="b">
+      <default>true</default>
+      <summary>Attach dialog windows to the parent window</summary>
+      <description>Attach dialog windows with a parent to that window so they move, raise, and minimize together.</description>
+    </key>
     <key name="fallback-color" type="s">
       <default>'#000000'</default>
       <summary>Output color shown where no surface is drawn</summary>

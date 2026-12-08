@@ -43,10 +43,27 @@ impl CompositorHandler for Lucompositor {
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
+            let prev_size = self
+                .window_for_surface(&root)
+                .map(|window| window.geometry().size);
             if let Some(window) = self.window_for_surface(&root) {
                 window.on_commit();
             }
             self.place_new_window_if_ready(&root);
+            if let Some(window) = self.window_for_surface(&root) {
+                let current_parent = window.toplevel().and_then(|toplevel| toplevel.parent());
+                let parent_changed = match self.window_parents.get(&root) {
+                    Some(previous) => *previous != current_parent,
+                    None => current_parent.is_some(),
+                };
+                self.window_parents.insert(root.clone(), current_parent);
+                if self.settings.attach_modal_dialogs()
+                    && (prev_size != Some(window.geometry().size) || parent_changed)
+                {
+                    self.sync_attached_position(&window);
+                    self.sync_attached_children_positions(&window);
+                }
+            }
         };
 
         xdg_shell::handle_commit(&mut self.popups, &self.space, surface);

@@ -1,5 +1,7 @@
 pub mod grabs;
 
+use std::collections::VecDeque;
+
 use smithay::{
     backend::input::InputTime,
     desktop::{Space, Window, layer_map_for_output},
@@ -34,6 +36,16 @@ pub struct FullscreenWindow {
 }
 
 impl Lucompositor {
+    pub(crate) fn record_window_mru(&mut self, wl_surface: &WlSurface) {
+        self.window_mru.retain(|surface| surface != wl_surface);
+        self.window_mru.insert(0, wl_surface.clone());
+    }
+
+    pub(crate) fn demote_window_mru(&mut self, wl_surface: &WlSurface) {
+        self.window_mru.retain(|surface| surface != wl_surface);
+        self.window_mru.push(wl_surface.clone());
+    }
+
     pub(crate) fn window_for_surface(&self, wl_surface: &WlSurface) -> Option<Window> {
         self.space
             .elements()
@@ -43,6 +55,120 @@ impl Lucompositor {
                     .is_some_and(|toplevel| toplevel.wl_surface() == wl_surface)
             })
             .cloned()
+    }
+
+    pub(crate) fn parent_window(&self, window: &Window) -> Option<Window> {
+        let parent = window.toplevel()?.parent()?;
+        let parent_window = self.window_for_surface(&parent)?;
+        if parent_window == *window {
+            return None;
+        }
+        Some(parent_window)
+    }
+
+    pub(crate) fn root_parent_window(&self, window: &Window) -> Window {
+        let mut current = window.clone();
+        let mut visited = vec![current.clone()];
+        while let Some(parent) = self.parent_window(&current) {
+            if visited.contains(&parent) {
+                break;
+            }
+            visited.push(parent.clone());
+            current = parent;
+        }
+        current
+    }
+
+    pub(crate) fn attached_descendants(&self, root: &Window) -> Vec<Window> {
+        let mut result = Vec::new();
+        let mut queue = VecDeque::new();
+        let mut visited = vec![root.clone()];
+        queue.push_back(root.clone());
+
+        while let Some(parent) = queue.pop_front() {
+            let Some(parent_surface) = parent.toplevel().map(|t| t.wl_surface().clone()) else {
+                continue;
+            };
+            for candidate in self.space.elements() {
+                if visited.contains(candidate) {
+                    continue;
+                }
+                let is_child = candidate
+                    .toplevel()
+                    .and_then(|toplevel| toplevel.parent())
+                    .is_some_and(|surface| surface == parent_surface);
+                if is_child {
+                    visited.push(candidate.clone());
+                    result.push(candidate.clone());
+                    queue.push_back(candidate.clone());
+                }
+            }
+        }
+
+        result
+    }
+
+    pub(crate) fn raise_with_attached(&mut self, window: &Window) {
+        if !self.settings.attach_modal_dialogs() {
+            self.space.raise_element(window, true);
+            return;
+        }
+        let root = self.root_parent_window(window);
+        let descendants = self.attached_descendants(&root);
+        self.space.raise_element(&root, true);
+        for child in descendants {
+            self.space.raise_element(&child, true);
+        }
+    }
+
+    pub(crate) fn move_attached_descendants(
+        &mut self,
+        parent: &Window,
+        delta: Point<i32, Logical>,
+    ) {
+        if !self.settings.attach_modal_dialogs() || delta == Point::from((0, 0)) {
+            return;
+        }
+        for child in self.attached_descendants(parent) {
+            if let Some(loc) = self.space.element_location(&child) {
+                self.space.map_element(child, loc + delta, false);
+            }
+        }
+    }
+
+    pub(crate) fn sync_attached_position(&mut self, window: &Window) {
+        if !self.settings.attach_modal_dialogs() {
+            return;
+        }
+        let size = window.geometry().size;
+        if size.w <= 0 || size.h <= 0 {
+            return;
+        }
+        let Some(parent) = self.parent_window(window) else {
+            return;
+        };
+        let Some(parent_geometry) = self.space.element_geometry(&parent) else {
+            return;
+        };
+        let Some(area) = self
+            .output_for_window(&parent)
+            .and_then(|output| self.usable_geometry_for_output(&output))
+        else {
+            return;
+        };
+        let target = placement::center_on(parent_geometry, size, area);
+        if self.space.element_location(window) != Some(target) {
+            self.space.map_element(window.clone(), target, false);
+        }
+    }
+
+    pub(crate) fn sync_attached_children_positions(&mut self, parent: &Window) {
+        if !self.settings.attach_modal_dialogs() {
+            return;
+        }
+        for child in self.attached_descendants(parent) {
+            self.sync_attached_position(&child);
+        }
     }
 
     pub(crate) fn toplevel_for_surface(&self, wl_surface: &WlSurface) -> Option<ToplevelSurface> {
@@ -95,6 +221,7 @@ impl Lucompositor {
             }
         };
         self.space.map_element(window.clone(), location, false);
+        self.record_window_mru(&wl_surface);
         // The window's size is unknown until its first buffer: it is placed then.
         self.pending_placement.insert(wl_surface);
         self.focus_window_from_pointer(window, SERIAL_COUNTER.next_serial());
@@ -202,7 +329,10 @@ impl Lucompositor {
             state.size = Some(output_geometry.size);
         });
         surface.send_pending_configure();
-        self.space.map_element(window, output_geometry.loc, true);
+        self.space
+            .map_element(window.clone(), output_geometry.loc, true);
+        self.sync_attached_children_positions(&window);
+        self.raise_with_attached(&window);
     }
 
     pub(crate) fn restore_maximized_window(
@@ -235,7 +365,9 @@ impl Lucompositor {
             geometry.loc
         };
 
-        self.space.map_element(window, location, true);
+        self.space.map_element(window.clone(), location, true);
+        self.sync_attached_children_positions(&window);
+        self.raise_with_attached(&window);
         Some(location)
     }
 
@@ -335,13 +467,16 @@ impl Lucompositor {
             }
         });
         if let Some(fullscreen) = fullscreen {
+            let window = fullscreen.window;
             self.space
-                .map_element(fullscreen.window, fullscreen.restore_geometry.loc, true);
+                .map_element(window.clone(), fullscreen.restore_geometry.loc, true);
+            self.sync_attached_children_positions(&window);
+            self.raise_with_attached(&window);
         }
         surface.send_pending_configure();
     }
 
-    pub(crate) fn minimize_window(&mut self, wl_surface: &WlSurface) {
+    fn minimize_single_window(&mut self, wl_surface: &WlSurface) {
         if self.fullscreen_windows.contains_key(wl_surface) {
             if let Some(toplevel) = self.toplevel_for_surface(wl_surface) {
                 self.leave_fullscreen(&toplevel);
@@ -372,6 +507,27 @@ impl Lucompositor {
             .set_minimized(wl_surface, true);
         self.foreign_toplevel_state
             .set_activated(wl_surface, false);
+        self.demote_window_mru(wl_surface);
+    }
+
+    pub(crate) fn minimize_window(&mut self, wl_surface: &WlSurface) {
+        let surfaces = if self.settings.attach_modal_dialogs()
+            && let Some(window) = self.window_for_surface(wl_surface)
+        {
+            let root = self.root_parent_window(&window);
+            let mut list = self.attached_descendants(&root);
+            list.reverse();
+            list.push(root);
+            list.into_iter()
+                .filter_map(|w| w.toplevel().map(|t| t.wl_surface().clone()))
+                .collect::<Vec<_>>()
+        } else {
+            vec![wl_surface.clone()]
+        };
+
+        for surface in surfaces {
+            self.minimize_single_window(&surface);
+        }
 
         if let Some(pointer) = self.seat.get_pointer() {
             let location = pointer.current_location();
@@ -393,12 +549,56 @@ impl Lucompositor {
         self.focus_topmost_window();
     }
 
-    pub(crate) fn restore_window(&mut self, wl_surface: &WlSurface) {
+    fn minimized_or_mapped_root(&self, wl_surface: &WlSurface) -> WlSurface {
+        let mut current = wl_surface.clone();
+        let mut visited = vec![current.clone()];
+        while let Some(parent) = self
+            .toplevel_for_surface(&current)
+            .and_then(|toplevel| toplevel.parent())
+        {
+            if visited.contains(&parent)
+                || (!self.minimized_windows.contains_key(&parent)
+                    && self.window_for_surface(&parent).is_none())
+            {
+                break;
+            }
+            visited.push(parent.clone());
+            current = parent;
+        }
+        current
+    }
+
+    fn minimized_descendants(&self, root: &WlSurface) -> Vec<WlSurface> {
+        let mut result = Vec::new();
+        let mut queue = VecDeque::new();
+        let mut visited = vec![root.clone()];
+        queue.push_back(root.clone());
+
+        while let Some(parent) = queue.pop_front() {
+            for candidate in self.minimized_windows.keys() {
+                if visited.contains(candidate) {
+                    continue;
+                }
+                let is_child = self
+                    .toplevel_for_surface(candidate)
+                    .and_then(|toplevel| toplevel.parent())
+                    .is_some_and(|p| p == parent);
+                if is_child {
+                    visited.push(candidate.clone());
+                    result.push(candidate.clone());
+                    queue.push_back(candidate.clone());
+                }
+            }
+        }
+        result
+    }
+
+    fn restore_single_window(&mut self, wl_surface: &WlSurface) -> bool {
         let Some(minimized) = self.minimized_windows.remove(wl_surface) else {
-            return;
+            return false;
         };
         let Some(toplevel) = minimized.window.toplevel() else {
-            return;
+            return false;
         };
         toplevel.with_pending_state(|state| {
             state.states.unset(xdg_toplevel::State::Suspended);
@@ -408,7 +608,29 @@ impl Lucompositor {
             .map_element(minimized.window, minimized.location, true);
         self.foreign_toplevel_state
             .set_minimized(wl_surface, false);
-        self.activate_window(wl_surface);
+        true
+    }
+
+    pub(crate) fn restore_window(&mut self, wl_surface: &WlSurface) {
+        if !self.settings.attach_modal_dialogs() {
+            if self.restore_single_window(wl_surface) {
+                self.activate_window(wl_surface);
+            }
+            return;
+        }
+
+        let root = self.minimized_or_mapped_root(wl_surface);
+        let descendants = self.minimized_descendants(&root);
+        let mut restored_any = self.restore_single_window(&root);
+        for child in descendants {
+            restored_any |= self.restore_single_window(&child);
+        }
+        if let Some(root_window) = self.window_for_surface(&root) {
+            self.sync_attached_children_positions(&root_window);
+        }
+        if restored_any || self.window_for_surface(&root).is_some() {
+            self.activate_window(&root);
+        }
     }
 
     pub(crate) fn activate_window(&mut self, wl_surface: &WlSurface) {
@@ -423,7 +645,8 @@ impl Lucompositor {
         let Some(location) = self.space.element_location(&window) else {
             return;
         };
-        self.space.map_element(window, location, true);
+        self.space.map_element(window.clone(), location, true);
+        self.raise_with_attached(&window);
         self.focus_window(wl_surface);
     }
 
@@ -434,6 +657,13 @@ impl Lucompositor {
     }
 
     pub(crate) fn destroy_window(&mut self, wl_surface: &WlSurface) {
+        let parent_surface = if self.settings.attach_modal_dialogs() {
+            self.window_for_surface(wl_surface)
+                .and_then(|window| self.parent_window(&window))
+                .and_then(|parent| parent.toplevel().map(|t| t.wl_surface().clone()))
+        } else {
+            None
+        };
         if let Some(window) = self.window_for_surface(wl_surface) {
             self.space.unmap_elem(&window);
         }
@@ -441,9 +671,18 @@ impl Lucompositor {
         self.maximized_windows.remove(wl_surface);
         self.minimized_windows.remove(wl_surface);
         self.fullscreen_windows.remove(wl_surface);
+        self.window_parents.remove(wl_surface);
+        self.window_mru.retain(|surface| surface != wl_surface);
+        self.switcher_remove_surface(wl_surface);
         self.foreign_toplevel_state.remove_toplevel(wl_surface);
 
-        self.focus_topmost_window();
+        if let Some(parent_surface) = parent_surface
+            && self.window_for_surface(&parent_surface).is_some()
+        {
+            self.activate_window(&parent_surface);
+        } else {
+            self.focus_topmost_window();
+        }
     }
 
     pub(crate) fn focus_topmost_window(&mut self) {
@@ -471,29 +710,45 @@ impl Lucompositor {
             return;
         };
 
+        let target_surface = if self.settings.attach_modal_dialogs() {
+            self.window_for_surface(wl_surface)
+                .and_then(|window| self.attached_descendants(&window).pop())
+                .and_then(|child| child.toplevel().map(|t| t.wl_surface().clone()))
+                .unwrap_or_else(|| wl_surface.clone())
+        } else {
+            wl_surface.clone()
+        };
+
         let windows: Vec<_> = self.space.elements().cloned().collect();
         for window in windows {
             let Some(toplevel) = window.toplevel() else {
                 continue;
             };
-            let activated = toplevel.wl_surface() == wl_surface;
+            let activated = toplevel.wl_surface() == &target_surface;
             window.set_activated(activated);
             toplevel.send_pending_configure();
             self.foreign_toplevel_state
                 .set_activated(toplevel.wl_surface(), activated);
         }
-        keyboard.set_focus(self, Some(wl_surface.clone()), serial);
+        self.record_window_mru(&target_surface);
+        keyboard.set_focus(self, Some(target_surface), serial);
     }
 
     pub(crate) fn focus_window_from_pointer(&mut self, window: Window, serial: Serial) {
-        self.space.raise_element(&window, true);
+        self.raise_with_attached(&window);
         self.dismiss_popup_grab(serial);
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
-        let Some(toplevel) = window.toplevel() else {
+        let target = if self.settings.attach_modal_dialogs() {
+            self.attached_descendants(&window).pop().unwrap_or(window)
+        } else {
+            window
+        };
+        let Some(toplevel) = target.toplevel() else {
             return;
         };
+        self.record_window_mru(toplevel.wl_surface());
         keyboard.set_focus(self, Some(toplevel.wl_surface().clone()), serial);
         self.space.elements().for_each(|window| {
             // The initial configure of a new window is sent from its first commit.
