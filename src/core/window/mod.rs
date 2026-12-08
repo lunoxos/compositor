@@ -12,11 +12,14 @@ use smithay::{
             protocol::{wl_output::WlOutput, wl_surface::WlSurface},
         },
     },
-    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
     wayland::shell::xdg::ToplevelSurface,
 };
 
-use crate::compositor::Lucompositor;
+use crate::{
+    compositor::Lucompositor,
+    core::placement::{self, PlacementPolicy},
+};
 
 pub struct MinimizedWindow {
     pub window: Window,
@@ -79,14 +82,12 @@ impl Lucompositor {
     }
 
     pub(crate) fn map_new_window(&mut self, surface: ToplevelSurface) {
+        let wl_surface = surface.wl_surface().clone();
         let window = Window::new_wayland_window(surface);
-        let output = self
-            .seat
-            .get_pointer()
-            .map(|pointer| pointer.current_location())
-            .and_then(|location| self.space.output_under(location).next())
-            .or_else(|| self.space.outputs().next());
-        let location = match output.and_then(|output| self.space.output_geometry(output)) {
+        let location = match self
+            .output_for_new_window()
+            .and_then(|output| self.space.output_geometry(&output))
+        {
             Some(geometry) => geometry.loc,
             None => {
                 tracing::warn!("new toplevel created without an available output");
@@ -94,7 +95,84 @@ impl Lucompositor {
             }
         };
         self.space.map_element(window.clone(), location, false);
+        // The window's size is unknown until its first buffer: it is placed then.
+        self.pending_placement.insert(wl_surface);
         self.focus_window_from_pointer(window, SERIAL_COUNTER.next_serial());
+    }
+
+    /// The output under the pointer, else the first one.
+    fn output_for_new_window(&self) -> Option<Output> {
+        self.seat
+            .get_pointer()
+            .map(|pointer| pointer.current_location())
+            .and_then(|location| self.space.output_under(location).next())
+            .or_else(|| self.space.outputs().next())
+            .cloned()
+    }
+
+    /// Place a new window once it has a size, on its first buffer commit.
+    pub(crate) fn place_new_window_if_ready(&mut self, surface: &WlSurface) {
+        if !self.pending_placement.contains(surface) {
+            return;
+        }
+        let Some(window) = self.window_for_surface(surface) else {
+            return;
+        };
+        let size = window.geometry().size;
+        if size.w <= 0 || size.h <= 0 {
+            return;
+        }
+        self.pending_placement.remove(surface);
+        // Maximized and fullscreen windows already have their position.
+        if self.maximized_windows.contains_key(surface)
+            || self.fullscreen_windows.contains_key(surface)
+        {
+            return;
+        }
+        if let Some(location) = self.new_window_location(&window, size) {
+            self.space.map_element(window, location, false);
+        }
+    }
+
+    fn new_window_location(
+        &mut self,
+        window: &Window,
+        size: Size<i32, Logical>,
+    ) -> Option<Point<i32, Logical>> {
+        // A dialog opens centered on its parent, whatever the placement setting.
+        let parent = window
+            .toplevel()
+            .and_then(|toplevel| toplevel.parent())
+            .and_then(|parent| self.window_for_surface(&parent));
+        if let Some(parent) = parent {
+            let parent_geometry = self.space.element_geometry(&parent);
+            let area = self
+                .output_for_window(&parent)
+                .and_then(|output| self.usable_geometry_for_output(&output));
+            if let (Some(parent_geometry), Some(area)) = (parent_geometry, area) {
+                return Some(placement::center_on(parent_geometry, size, area));
+            }
+        }
+
+        let area = self
+            .output_for_new_window()
+            .and_then(|output| self.usable_geometry_for_output(&output))?;
+        let pointer = self
+            .seat
+            .get_pointer()
+            .map(|pointer| pointer.current_location().to_i32_round())
+            .unwrap_or_default();
+        let policy = self.settings.window_placement();
+        let mut cascade_index = 0;
+        if policy == PlacementPolicy::Cascade {
+            // Start over once the screen is empty again.
+            if self.space.elements().count() <= 1 {
+                self.cascade_index = 0;
+            }
+            cascade_index = self.cascade_index;
+            self.cascade_index += 1;
+        }
+        Some(placement::place(policy, size, area, pointer, cascade_index))
     }
 
     pub(crate) fn maximize_window(&mut self, surface: &ToplevelSurface) {
@@ -359,6 +437,7 @@ impl Lucompositor {
         if let Some(window) = self.window_for_surface(wl_surface) {
             self.space.unmap_elem(&window);
         }
+        self.pending_placement.remove(wl_surface);
         self.maximized_windows.remove(wl_surface);
         self.minimized_windows.remove(wl_surface);
         self.fullscreen_windows.remove(wl_surface);

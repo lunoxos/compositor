@@ -1,0 +1,55 @@
+<schemalist>
+  <!-- Every key holds a list of shortcuts, so an action can have several. An empty list unbinds it.
+       Shortcuts look like '<Super><Shift>q': modifiers Super, Ctrl, Alt, Shift, then a key name. -->
+  <schema id="org.lunox.compositor.keybindings" path="/org/lunox/compositor/keybindings/">
+    <key name="terminal" type="as">
+      <default>['&lt;Super&gt;Return']</default>
+      <summary>Open a terminal</summary>
+    </key>
+    <key name="close-window" type="as">
+      <default>['&lt;Super&gt;q', '&lt;Alt&gt;F4']</default>
+      <summary>Ask the focused window to close</summary>
+    </key>
+    <key name="minimize-window" type="as">
+      <default>['&lt;Super&gt;m']</default>
+      <summary>Minimize the focused window</summary>
+    </key>
+    <key name="maximize-window" type="as">
+      <default>['&lt;Super&gt;f']</default>
+      <summary>Maximize or restore the focused window</summary>
+    </key>
+    <key name="fullscreen-window" type="as">
+      <default>[]</default>
+      <summary>Toggle fullscreen for the focused window</summary>
+    </key>
+    <key name="quit" type="as">
+      <default>['&lt;Ctrl&gt;&lt;Alt&gt;BackSpace']</default>
+      <summary>End the session</summary>
+    </key>
+    <key name="rebuild" type="as">
+      <default>['&lt;Super&gt;r']</default>
+      <summary>Rebuild and restart the compositor (development)</summary>
+    </key>
+    <key name="custom-list" type="as">
+      <default>[]</default>
+      <summary>Ids of the custom keybindings</summary>
+      <description>Each id names a custom-keybinding stored at /org/lunox/compositor/keybindings/custom-keybindings/ID/. Ids may only use letters, digits, '-' and '_'.</description>
+    </key>
+  </schema>
+
+  <!-- Relocatable: one instance per id listed in custom-list. -->
+  <schema id="org.lunox.compositor.keybindings.custom-keybinding">
+    <key name="name" type="s">
+      <default>''</default>
+      <summary>Name shown to the user</summary>
+    </key>
+    <key name="command" type="s">
+      <default>''</default>
+      <summary>Command line to run, through the shell</summary>
+    </key>
+    <key name="binding" type="as">
+      <default>[]</default>
+      <summary>Shortcuts that run the command</summary>
+    </key>
+  </schema>
+</schemalist>

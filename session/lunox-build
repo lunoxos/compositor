@@ -5,3 +5,10 @@ set -euo pipefail
 root="${LUNOX_DEV_ROOT:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)}"
 cargo build --manifest-path "$root/shell/Cargo.toml"
 cargo build --manifest-path "$root/compositor/Cargo.toml"
+
+# Install the GSettings schemas for this user, so `gsettings` and luconf see the keys the
+# programs read. Programs prefer an installed schema, so keep it in step with the sources.
+schema_dir="${XDG_DATA_HOME:-$HOME/.local/share}/glib-2.0/schemas"
+mkdir -p "$schema_dir"
+cp "$root"/compositor/data/*.gschema.xml "$root"/shell/data/*.gschema.xml "$schema_dir"/
+glib-compile-schemas "$schema_dir"

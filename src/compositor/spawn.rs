@@ -60,6 +60,19 @@ pub fn spawn_command(command: &str) {
     });
 }
 
+/// Run a user-configured command line through the shell, so it can have arguments,
+/// quotes and pipes. Same background-thread pattern as `spawn_terminal`.
+pub fn spawn_shell_command(command: &str) {
+    let command = command.to_string();
+    std::thread::spawn(move || match Command::new("sh").arg("-c").arg(&command).status() {
+        Ok(status) if !status.success() => {
+            tracing::warn!(%command, %status, "custom keybinding command failed");
+        }
+        Ok(_) => {}
+        Err(error) => tracing::error!(%command, %error, "could not run custom keybinding command"),
+    });
+}
+
 /// Publish the compositor's socket to D-Bus-activated and systemd user services
 /// (portals, notification daemons, ...). Failure is logged, never fatal.
 pub fn import_session_environment() {

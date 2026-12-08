@@ -13,7 +13,7 @@ use smithay::{
 
 use crate::{
     compositor::{Lucompositor, spawn},
-    core::settings::Shortcut,
+    core::keybindings::{Action, Binding},
 };
 
 impl Lucompositor {
@@ -24,7 +24,7 @@ impl Lucompositor {
                 let time = Event::time(&event);
                 let keycode = event.key_code();
                 let key_state = event.state();
-                let shortcuts = self.settings.shortcuts();
+                let bindings = self.settings.keybindings();
 
                 let Some(keyboard) = self.seat.get_keyboard() else {
                     return;
@@ -36,18 +36,6 @@ impl Lucompositor {
                     serial,
                     time,
                     |state, modifiers, key| {
-                        let matches_shortcut = |shortcut: Option<Shortcut>| {
-                            shortcut.is_some_and(|shortcut| {
-                                shortcut.matches(
-                                    key.modified_sym(),
-                                    modifiers.logo,
-                                    modifiers.ctrl,
-                                    modifiers.alt,
-                                    modifiers.shift,
-                                )
-                            })
-                        };
-
                         if state.shortcut_keys.contains(&keycode) {
                             if key_state == KeyState::Released {
                                 state.shortcut_keys.remove(&keycode);
@@ -55,69 +43,17 @@ impl Lucompositor {
                             return FilterResult::Intercept(());
                         }
 
-                        if key_state == KeyState::Pressed && matches_shortcut(shortcuts.terminal) {
-                            state.shortcut_keys.insert(keycode);
-                            spawn::spawn_terminal();
-                            return FilterResult::Intercept(());
-                        }
-
-                        if key_state == KeyState::Pressed && matches_shortcut(shortcuts.rebuild) {
-                            state.shortcut_keys.insert(keycode);
-                            state.rebuild_compositor();
-                            return FilterResult::Intercept(());
-                        }
-
-                        if key_state == KeyState::Pressed && matches_shortcut(shortcuts.quit) {
-                            state.shortcut_keys.insert(keycode);
-                            state.quit_session();
-                            return FilterResult::Intercept(());
-                        }
-
                         if key_state == KeyState::Pressed
-                            && matches_shortcut(shortcuts.close_window)
+                            && let Some(binding) = bindings.find(
+                                key.modified_sym(),
+                                modifiers.logo,
+                                modifiers.ctrl,
+                                modifiers.alt,
+                                modifiers.shift,
+                            )
                         {
                             state.shortcut_keys.insert(keycode);
-                            if let Some(toplevel) = focused_toplevel(state) {
-                                toplevel.send_close();
-                            }
-                            return FilterResult::Intercept(());
-                        }
-
-                        if key_state == KeyState::Pressed
-                            && matches_shortcut(shortcuts.minimize_window)
-                        {
-                            state.shortcut_keys.insert(keycode);
-                            if let Some(toplevel) = focused_toplevel(state) {
-                                state.minimize_window(toplevel.wl_surface());
-                            }
-                            return FilterResult::Intercept(());
-                        }
-
-                        if key_state == KeyState::Pressed
-                            && matches_shortcut(shortcuts.maximize_window)
-                        {
-                            state.shortcut_keys.insert(keycode);
-                            if let Some(toplevel) = focused_toplevel(state) {
-                                if state.maximized_windows.contains_key(toplevel.wl_surface()) {
-                                    state.restore_maximized_window(&toplevel, None);
-                                } else {
-                                    state.maximize_window(&toplevel);
-                                }
-                            }
-                            return FilterResult::Intercept(());
-                        }
-
-                        if key_state == KeyState::Pressed
-                            && matches_shortcut(shortcuts.fullscreen_window)
-                        {
-                            state.shortcut_keys.insert(keycode);
-                            if let Some(toplevel) = focused_toplevel(state) {
-                                if state.fullscreen_windows.contains_key(toplevel.wl_surface()) {
-                                    state.leave_fullscreen(&toplevel);
-                                } else {
-                                    state.fullscreen_window(&toplevel, None);
-                                }
-                            }
+                            state.run_binding(binding);
                             return FilterResult::Intercept(());
                         }
 
@@ -302,6 +238,48 @@ impl Lucompositor {
                 pointer.frame(self);
             }
             _ => {}
+        }
+    }
+}
+
+impl Lucompositor {
+    fn run_binding(&mut self, binding: &Binding) {
+        let action = match binding {
+            Binding::Command(command) => return spawn::spawn_shell_command(command),
+            Binding::Action(action) => action,
+        };
+        match action {
+            Action::Terminal => spawn::spawn_terminal(),
+            Action::Rebuild => self.rebuild_compositor(),
+            Action::Quit => self.quit_session(),
+            Action::CloseWindow => {
+                if let Some(toplevel) = focused_toplevel(self) {
+                    toplevel.send_close();
+                }
+            }
+            Action::MinimizeWindow => {
+                if let Some(toplevel) = focused_toplevel(self) {
+                    self.minimize_window(toplevel.wl_surface());
+                }
+            }
+            Action::MaximizeWindow => {
+                if let Some(toplevel) = focused_toplevel(self) {
+                    if self.maximized_windows.contains_key(toplevel.wl_surface()) {
+                        self.restore_maximized_window(&toplevel, None);
+                    } else {
+                        self.maximize_window(&toplevel);
+                    }
+                }
+            }
+            Action::FullscreenWindow => {
+                if let Some(toplevel) = focused_toplevel(self) {
+                    if self.fullscreen_windows.contains_key(toplevel.wl_surface()) {
+                        self.leave_fullscreen(&toplevel);
+                    } else {
+                        self.fullscreen_window(&toplevel, None);
+                    }
+                }
+            }
         }
     }
 }

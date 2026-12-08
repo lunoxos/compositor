@@ -64,6 +64,10 @@ pub struct Lucompositor {
 
     pub seat: Seat<Self>,
     pub shortcut_keys: HashSet<Keycode>,
+    /// New windows still waiting for their first buffer, so their size is unknown.
+    pub pending_placement: HashSet<WlSurface>,
+    /// Windows cascaded so far; picks the next cascade position.
+    pub cascade_index: usize,
     pub maximized_windows: HashMap<WlSurface, Rectangle<i32, Logical>>,
     pub minimized_windows: HashMap<WlSurface, MinimizedWindow>,
     pub fullscreen_windows: HashMap<WlSurface, FullscreenWindow>,
@@ -141,6 +145,8 @@ impl Lucompositor {
             layer_shell_state,
             seat,
             shortcut_keys: HashSet::new(),
+            pending_placement: HashSet::new(),
+            cascade_index: 0,
             maximized_windows: HashMap::new(),
             minimized_windows: HashMap::new(),
             fullscreen_windows: HashMap::new(),

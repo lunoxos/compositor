@@ -16,6 +16,6 @@ fn main() {
         panic!("glib-compile-schemas failed to compile the GSettings schema");
     }
 
-    println!("cargo:rerun-if-changed=data/org.lunox.compositor.gschema.xml");
+    println!("cargo:rerun-if-changed=data");
     println!("cargo:rustc-env=LUCOMPOSITOR_SCHEMA_DIR={out_dir}");
 }

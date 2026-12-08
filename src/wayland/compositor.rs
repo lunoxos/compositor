@@ -46,6 +46,7 @@ impl CompositorHandler for Lucompositor {
             if let Some(window) = self.window_for_surface(&root) {
                 window.on_commit();
             }
+            self.place_new_window_if_ready(&root);
         };
 
         xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
