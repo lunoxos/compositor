@@ -41,7 +41,10 @@ use smithay::{
 
 use crate::{
     core::{
-        settings::{CompositorSettings, KeyboardSettings, OutputScaleSettings, PointerAccelProfile, PointerSettings},
+        settings::{
+            CompositorSettings, FractionalScalingMode, KeyboardSettings, OutputScaleSettings,
+            PointerAccelProfile, PointerSettings,
+        },
         window::{FullscreenWindow, MinimizedWindow, TiledWindow},
     },
     compositor::switcher::SwitcherState,
@@ -338,6 +341,16 @@ impl Lucompositor {
                 requested = desired.requested_scale,
                 fallback = desired.effective_scale,
                 "fractional scaling disabled with non-integer output-scale; falling back to default scale"
+            );
+        }
+        if desired.enable_fractional_scaling
+            && desired.mode == FractionalScalingMode::ScaleUp
+            && (desired.effective_scale - desired.effective_scale.round()).abs() > 1e-6
+        {
+            tracing::debug!(
+                scale = desired.effective_scale,
+                non_fractional_scale = desired.non_fractional_scale(),
+                "fractional-scaling-mode=scale-up configured; native Wayland clients use wp_fractional_scale_v1 while Smithay wl_output integer scale remains scale-down"
             );
         }
 

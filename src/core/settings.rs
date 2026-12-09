@@ -74,6 +74,15 @@ impl OutputScaleSettings {
         }
     }
 
+    /// Integer scale target for legacy non-fractional clients (`ceil` for scale-down, `floor` for scale-up).
+    pub fn non_fractional_scale(self) -> i32 {
+        let rounded = match self.mode {
+            FractionalScalingMode::ScaleDown => self.effective_scale.ceil(),
+            FractionalScalingMode::ScaleUp => self.effective_scale.floor(),
+        };
+        (rounded as i32).max(1)
+    }
+
     pub fn preferred_client_scale(self) -> f64 {
         self.effective_scale
     }
@@ -702,9 +711,19 @@ mod tests {
             .settings
             .set_string("fractional-scaling-mode", "scale-up")
             .unwrap();
-        assert_eq!(
-            settings.output_scale_settings().mode,
-            FractionalScalingMode::ScaleUp
-        );
+        settings
+            .settings
+            .set_boolean("enable-fractional-scaling", true)
+            .unwrap();
+        settings.settings.set_double("output-scale", 1.5).unwrap();
+        let scale_up = settings.output_scale_settings();
+        assert_eq!(scale_up.mode, FractionalScalingMode::ScaleUp);
+        assert_eq!(scale_up.non_fractional_scale(), 1);
+
+        settings
+            .settings
+            .set_string("fractional-scaling-mode", "scale-down")
+            .unwrap();
+        assert_eq!(settings.output_scale_settings().non_fractional_scale(), 2);
     }
 }

@@ -30,7 +30,7 @@ use smithay::{
             EventLoop,
             timer::{TimeoutAction, Timer},
         },
-        drm::control::ModeTypeFlags,
+        drm::control::{Mode as DrmMode, ModeTypeFlags},
         rustix::fs::OFlags,
         wayland_server::backend::GlobalId,
     },
@@ -39,6 +39,7 @@ use smithay::{
 
 use crate::{
     compositor::Lucompositor,
+    core::settings::OutputModeSettings,
     frames::{
         RepaintOutcome,
         cursor::{CursorRenderElement, render_cursor_elements},
@@ -155,32 +156,7 @@ pub fn init_tty(
         .copied()
         .ok_or("connected display has no usable modes")?;
     let mode_settings = state.settings.output_mode();
-    let drm_mode = if mode_settings.uses_preferred_mode() {
-        preferred_mode
-    } else {
-        modes
-            .iter()
-            .filter(|mode| {
-                let (width, height) = mode.size();
-                mode_settings.matches_mode(width as u32, height as u32, mode.vrefresh())
-            })
-            .max_by_key(|mode| {
-                (
-                    mode.mode_type().contains(ModeTypeFlags::PREFERRED),
-                    mode.vrefresh(),
-                )
-            })
-            .copied()
-            .unwrap_or_else(|| {
-                tracing::warn!(
-                    width = mode_settings.width,
-                    height = mode_settings.height,
-                    refresh_rate = mode_settings.refresh_rate,
-                    "no supported output mode matches settings; falling back to preferred mode"
-                );
-                preferred_mode
-            })
-    };
+    let drm_mode = select_drm_mode(modes, preferred_mode, mode_settings);
     let wl_mode = WlMode::from(drm_mode);
     let preferred_wl_mode = WlMode::from(preferred_mode);
     let output_name = format!(
@@ -317,32 +293,70 @@ pub fn init_tty(
         },
     )?;
 
-    let refresh = runtime
-        .borrow()
-        .output
-        .current_mode()
-        .filter(|mode| mode.refresh > 0)
-        .map(|mode| Duration::from_secs_f64(1_000.0 / mode.refresh as f64))
-        .unwrap_or(Duration::from_millis(16));
+    let initial_refresh = output_frame_interval(&runtime.borrow().output);
     event_loop.handle().insert_source(
-        Timer::from_duration(refresh),
+        Timer::from_duration(initial_refresh),
         move |_, _, state| {
-            let mut runtime = runtime.borrow_mut();
-            if runtime.session_active && !runtime.frame_in_flight {
-                let outcome = render_frame(state, &mut runtime);
-                post_repaint(outcome, || {
-                    send_frame_callbacks(state, &runtime.output, Some(Duration::from_secs(1)));
-                });
-            }
+            let next_refresh = {
+                let mut runtime = runtime.borrow_mut();
+                if runtime.session_active && !runtime.frame_in_flight {
+                    let outcome = render_frame(state, &mut runtime);
+                    post_repaint(outcome, || {
+                        send_frame_callbacks(state, &runtime.output, Some(Duration::from_secs(1)));
+                    });
+                }
+                output_frame_interval(&runtime.output)
+            };
             if let Err(error) = state.display_handle.flush_clients() {
                 tracing::warn!(?error, "failed to flush Wayland clients");
             }
-            TimeoutAction::ToDuration(refresh)
+            TimeoutAction::ToDuration(next_refresh)
         },
     )?;
 
     tracing::info!("DRM output initialized; compositor owns the active TTY");
     Ok(())
+}
+
+fn select_drm_mode(
+    modes: &[DrmMode],
+    preferred_mode: DrmMode,
+    mode_settings: OutputModeSettings,
+) -> DrmMode {
+    if mode_settings.uses_preferred_mode() {
+        return preferred_mode;
+    }
+
+    modes
+        .iter()
+        .filter(|mode| {
+            let (width, height) = mode.size();
+            mode_settings.matches_mode(width as u32, height as u32, mode.vrefresh())
+        })
+        .max_by_key(|mode| {
+            (
+                mode.mode_type().contains(ModeTypeFlags::PREFERRED),
+                mode.vrefresh(),
+            )
+        })
+        .copied()
+        .unwrap_or_else(|| {
+            tracing::warn!(
+                width = mode_settings.width,
+                height = mode_settings.height,
+                refresh_rate = mode_settings.refresh_rate,
+                "no supported output mode matches settings; falling back to preferred mode"
+            );
+            preferred_mode
+        })
+}
+
+fn output_frame_interval(output: &Output) -> Duration {
+    output
+        .current_mode()
+        .filter(|mode| mode.refresh > 0)
+        .map(|mode| Duration::from_secs_f64(1_000.0 / mode.refresh as f64))
+        .unwrap_or(Duration::from_millis(16))
 }
 
 fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) -> RepaintOutcome {
