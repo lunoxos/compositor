@@ -380,11 +380,36 @@ fn parse_hex_color(value: &str) -> Result<[f32; 4], io::Error> {
 }
 
 #[cfg(test)]
+static GLIB_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+impl CompositorSettings {
+    pub(crate) fn new_memory_for_test() -> (Self, std::sync::MutexGuard<'static, ()>) {
+        let guard = GLIB_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let backend = gio::functions::memory_settings_backend_new();
+        let schema = |id: &str| find_compiled_schema(id, None).unwrap();
+        let loaded = Self::from_settings(
+            Settings::new_full(&schema(SCHEMA_ID), Some(&backend), None),
+            Settings::new_full(&schema(KEYBINDINGS_SCHEMA_ID), Some(&backend), None),
+            schema(CUSTOM_KEYBINDING_SCHEMA_ID),
+            Some(backend),
+        );
+        (loaded, guard)
+    }
+
+    pub(crate) fn set_output_scale_for_test(&self, scale: f64) {
+        self.settings.set_double("output-scale", scale).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::{
         CUSTOM_KEYBINDING_PATH, CUSTOM_KEYBINDING_SCHEMA_ID, CompositorSettings,
-        FractionalScalingMode, KEYBINDINGS_SCHEMA_ID, OutputModeSettings, PointerAccelProfile,
-        SCHEMA_ID, find_compiled_schema, is_valid_custom_id, parse_hex_color,
+        FractionalScalingMode, GLIB_TEST_LOCK, KEYBINDINGS_SCHEMA_ID, OutputModeSettings,
+        PointerAccelProfile, SCHEMA_ID, find_compiled_schema, is_valid_custom_id, parse_hex_color,
         resolve_effective_scale, validate_output_scale,
     };
     use crate::core::keybindings::{Action, Binding};
@@ -393,8 +418,6 @@ mod tests {
         prelude::{SettingsExt, SettingsExtManual},
     };
     use smithay::input::keyboard::Keysym;
-
-    static GLIB_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     struct TestSettings {
         inner: CompositorSettings,

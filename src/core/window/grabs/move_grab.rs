@@ -11,6 +11,7 @@ use smithay::{
         GestureSwipeUpdateEvent, GrabStartData as PointerGrabStartData, MotionEvent, PointerGrab,
         PointerInnerHandle, RelativeMotionEvent,
     },
+    output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point, Rectangle, Size},
 };
@@ -38,7 +39,7 @@ pub struct MoveSurfaceGrab {
     pub initial_window_location: Point<i32, Logical>,
     pub started: bool,
     edge_resistance: EdgeResistance,
-    pending_snap: Option<EdgeSnap>,
+    pending_snap: Option<(EdgeSnap, Option<Output>)>,
 }
 
 impl MoveSurfaceGrab {
@@ -206,13 +207,15 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
 
         let old_location = data.space.element_location(&self.window);
         let raw_location = self.initial_window_location.to_f64() + delta;
-        let area = data
+        let target_output = data
             .space
             .output_under(event.location)
             .next()
             .cloned()
-            .or_else(|| data.output_for_window(&self.window))
-            .and_then(|output| data.usable_geometry_for_output(&output));
+            .or_else(|| data.output_for_window(&self.window));
+        let area = target_output
+            .as_ref()
+            .and_then(|output| data.usable_geometry_for_output(output));
 
         let new_location = if let Some(area) = area {
             let threshold = data.settings.drag_threshold() as f64;
@@ -224,7 +227,7 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
                 threshold,
                 &mut self.edge_resistance,
             );
-            self.pending_snap = snap;
+            self.pending_snap = snap.map(|edge| (edge, target_output));
             clamped
         } else {
             self.pending_snap = None;
@@ -268,10 +271,16 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
             if self.started && data.settings.edge_snapping() {
                 let toplevel = self.window.toplevel().cloned();
                 if let Some(toplevel) = toplevel {
-                    match self.pending_snap {
-                        Some(EdgeSnap::Top) => data.maximize_window(&toplevel),
-                        Some(EdgeSnap::Left) => data.tile_window(&toplevel, TileSide::Left),
-                        Some(EdgeSnap::Right) => data.tile_window(&toplevel, TileSide::Right),
+                    match self.pending_snap.take() {
+                        Some((EdgeSnap::Top, target_output)) => {
+                            data.maximize_window_on_output(&toplevel, target_output);
+                        }
+                        Some((EdgeSnap::Left, target_output)) => {
+                            data.tile_window_on_output(&toplevel, TileSide::Left, target_output);
+                        }
+                        Some((EdgeSnap::Right, target_output)) => {
+                            data.tile_window_on_output(&toplevel, TileSide::Right, target_output);
+                        }
                         None => {}
                     }
                 }

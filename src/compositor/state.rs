@@ -134,8 +134,30 @@ impl Lucompositor {
         event_loop: &mut EventLoop<Self>,
         display: Display<Self>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let start_time = std::time::Instant::now();
         let settings = CompositorSettings::new()?;
+        Self::new_with_settings(event_loop, display, settings, true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test() -> (
+        EventLoop<'static, Self>,
+        Self,
+        std::sync::MutexGuard<'static, ()>,
+    ) {
+        let mut event_loop: EventLoop<'static, Self> = EventLoop::try_new().unwrap();
+        let display: Display<Self> = Display::new().unwrap();
+        let (settings, guard) = CompositorSettings::new_memory_for_test();
+        let state = Self::new_with_settings(&mut event_loop, display, settings, false).unwrap();
+        (event_loop, state, guard)
+    }
+
+    fn new_with_settings(
+        event_loop: &mut EventLoop<Self>,
+        display: Display<Self>,
+        settings: CompositorSettings,
+        listen_socket: bool,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let start_time = std::time::Instant::now();
 
         let dh = display.handle();
 
@@ -191,8 +213,13 @@ impl Lucompositor {
         // A space represents a two-dimensional plane where Windows and Outputs are mapped.
         let space = Space::default();
 
-        // Setup a Wayland socket that will be used to accept clients.
-        let socket_name = Self::init_wayland_listener(display, event_loop)?;
+        // Setup a Wayland socket (skipped in headless tests) and attach the display to the loop.
+        let socket_name = if listen_socket {
+            Self::init_wayland_listener(display, event_loop)?
+        } else {
+            Self::attach_display(display, event_loop)?;
+            OsString::from("wayland-test")
+        };
 
         // Get the loop signal, used to stop the event loop.
         let loop_signal = event_loop.get_signal();
@@ -392,8 +419,17 @@ impl Lucompositor {
             }
         })?;
 
+        Self::attach_display(display, event_loop)?;
+
+        Ok(socket_name)
+    }
+
+    fn attach_display(
+        display: Display<Lucompositor>,
+        event_loop: &mut EventLoop<Self>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         // Add the display itself to the event loop so client events are dispatched.
-        loop_handle.insert_source(
+        event_loop.handle().insert_source(
             Generic::new(display, Interest::READ, Mode::Level),
             |_, display, state| {
                 // Safety: we don't drop the display
@@ -404,8 +440,7 @@ impl Lucompositor {
                 Ok(PostAction::Continue)
             },
         )?;
-
-        Ok(socket_name)
+        Ok(())
     }
 
     /// The surface of a Top or Overlay layer surface (a panel) under `pos`, if any.

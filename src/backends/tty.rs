@@ -1,3 +1,5 @@
+use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
+
 use std::{cell::RefCell, error::Error, io, rc::Rc, time::Duration};
 
 use smithay::{
@@ -18,7 +20,7 @@ use smithay::{
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{element::surface::WaylandSurfaceRenderElement, gles::GlesRenderer},
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
-        udev::{UdevBackend, primary_gpu},
+        udev::{UdevBackend, UdevEvent, primary_gpu},
     },
     desktop::{
         Window,
@@ -30,7 +32,7 @@ use smithay::{
             EventLoop,
             timer::{TimeoutAction, Timer},
         },
-        drm::control::{Mode as DrmMode, ModeTypeFlags},
+        drm::control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
         rustix::fs::OFlags,
         wayland_server::backend::GlobalId,
     },
@@ -68,16 +70,164 @@ type TtyExporter = GbmFramebufferExporter<DrmDeviceFd>;
 type TtyOutputManager = DrmOutputManager<TtyAllocator, TtyExporter, (), DrmDeviceFd>;
 type TtyDrmOutput = DrmOutput<TtyAllocator, TtyExporter, (), DrmDeviceFd>;
 
+struct TtyOutput {
+    connector: connector::Handle,
+    crtc: crtc::Handle,
+    output: Output,
+    output_global: Option<GlobalId>,
+    drm_output: TtyDrmOutput,
+    frame_in_flight: bool,
+}
+
 struct TtyRuntime {
     _session: LibSeatSession,
-    _output_global: GlobalId,
+    drm_node: DrmNode,
+    scanner: DrmScanner,
     output_manager: TtyOutputManager,
-    output: Output,
-    drm_output: TtyDrmOutput,
+    outputs: Vec<TtyOutput>,
     renderer: GlesRenderer,
     fallback_color: [f32; 4],
-    frame_in_flight: bool,
     session_active: bool,
+}
+
+impl TtyRuntime {
+    fn rescan_connectors(&mut self, state: &mut Lucompositor) {
+        let events: Vec<DrmScanEvent> = match self
+            .scanner
+            .scan_connectors(self.output_manager.lock().device())
+        {
+            Ok(events) => events.into_iter().collect(),
+            Err(error) => {
+                tracing::warn!(?error, "failed to scan DRM connectors");
+                return;
+            }
+        };
+
+        for event in events {
+            match event {
+                DrmScanEvent::Connected {
+                    connector,
+                    crtc: Some(crtc),
+                } => {
+                    self.disconnect_connector(state, connector.handle());
+                    if let Err(error) = self.connect_connector(state, &connector, crtc) {
+                        tracing::warn!(
+                            ?error,
+                            connector = ?connector.interface(),
+                            id = connector.interface_id(),
+                            "failed to initialize hotplugged DRM output"
+                        );
+                    }
+                }
+                DrmScanEvent::Connected {
+                    connector,
+                    crtc: None,
+                } => {
+                    tracing::warn!(
+                        connector = ?connector.interface(),
+                        id = connector.interface_id(),
+                        "connected DRM display has no available CRTC"
+                    );
+                }
+                DrmScanEvent::Disconnected { connector, .. } => {
+                    self.disconnect_connector(state, connector.handle());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn connect_connector(
+        &mut self,
+        state: &mut Lucompositor,
+        connector: &connector::Info,
+        crtc: crtc::Handle,
+    ) -> Result<(), Box<dyn Error>> {
+        let modes = connector.modes();
+        let preferred_mode = modes
+            .iter()
+            .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
+            .or_else(|| modes.first())
+            .copied()
+            .ok_or("connected display has no usable modes")?;
+        let drm_mode = select_drm_mode(modes, preferred_mode, state.settings.output_mode());
+        let wl_mode = WlMode::from(drm_mode);
+        let preferred_wl_mode = WlMode::from(preferred_mode);
+        let output_name = format!(
+            "{}-{}",
+            connector.interface().as_str(),
+            connector.interface_id()
+        );
+        let (physical_width, physical_height) = connector.size().unwrap_or((0, 0));
+        let output = Output::new(
+            output_name.clone(),
+            PhysicalProperties {
+                size: (physical_width as i32, physical_height as i32).into(),
+                subpixel: connector.subpixel().into(),
+                make: "Unknown".into(),
+                model: "Unknown".into(),
+                serial_number: "Unknown".into(),
+            },
+        );
+        for mode in modes {
+            output.add_mode(WlMode::from(*mode));
+        }
+        output.set_preferred(preferred_wl_mode);
+        output.change_current_state(
+            Some(wl_mode),
+            None,
+            Some(state.settings.output_scale_settings().smithay_scale()),
+            None,
+        );
+
+        let planes = self.output_manager.lock().device().planes(&crtc)?;
+        let drm_output = self.output_manager.lock().initialize_output::<_, TtyRenderElement>(
+            crtc,
+            drm_mode,
+            &[connector.handle()],
+            &output,
+            Some(planes),
+            &mut self.renderer,
+            &DrmOutputRenderElements::default(),
+        )?;
+
+        let output_global = output.create_global::<Lucompositor>(&state.display_handle);
+        state.attach_output(&output);
+
+        tracing::info!(
+            output = %output_name,
+            width = wl_mode.size.w,
+            height = wl_mode.size.h,
+            refresh_mhz = wl_mode.refresh,
+            "DRM output connected"
+        );
+
+        self.outputs.push(TtyOutput {
+            connector: connector.handle(),
+            crtc,
+            output,
+            output_global: Some(output_global),
+            drm_output,
+            frame_in_flight: false,
+        });
+        Ok(())
+    }
+
+    fn disconnect_connector(&mut self, state: &mut Lucompositor, handle: connector::Handle) {
+        let Some(pos) = self
+            .outputs
+            .iter()
+            .position(|entry| entry.connector == handle)
+        else {
+            return;
+        };
+        let mut entry = self.outputs.remove(pos);
+        tracing::info!(output = %entry.output.name(), "DRM output disconnected");
+        if let Some(global) = entry.output_global.take() {
+            state.display_handle.remove_global::<Lucompositor>(global);
+        }
+        state.detach_output(&entry.output);
+    }
 }
 
 pub fn init_tty(
@@ -126,7 +276,7 @@ pub fn init_tty(
         Fourcc::Abgr8888,
         Fourcc::Argb8888,
     ];
-    let mut output_manager = DrmOutputManager::new(
+    let output_manager = DrmOutputManager::new(
         drm_device,
         allocator,
         exporter,
@@ -134,85 +284,21 @@ pub fn init_tty(
         color_formats,
         render_formats,
     );
-    let mut scanner: smithay_drm_extras::drm_scanner::DrmScanner =
-        smithay_drm_extras::drm_scanner::DrmScanner::new();
-    let connector = scanner
-        .scan_connectors(output_manager.lock().device())?
-        .into_iter()
-        .find_map(|event| match event {
-            smithay_drm_extras::drm_scanner::DrmScanEvent::Connected {
-                connector,
-                crtc: Some(crtc),
-            } => Some((connector, crtc)),
-            _ => None,
-        })
-        .ok_or("no connected desktop display was found")?;
-    let (connector, crtc) = connector;
-    let modes = connector.modes();
-    let preferred_mode = modes
-        .iter()
-        .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
-        .or_else(|| modes.first())
-        .copied()
-        .ok_or("connected display has no usable modes")?;
-    let mode_settings = state.settings.output_mode();
-    let drm_mode = select_drm_mode(modes, preferred_mode, mode_settings);
-    let wl_mode = WlMode::from(drm_mode);
-    let preferred_wl_mode = WlMode::from(preferred_mode);
-    let output_name = format!(
-        "{}-{}",
-        connector.interface().as_str(),
-        connector.interface_id()
-    );
-    let (physical_width, physical_height) = connector.size().unwrap_or((0, 0));
-    let output = Output::new(
-        output_name,
-        PhysicalProperties {
-            size: (physical_width as i32, physical_height as i32).into(),
-            subpixel: connector.subpixel().into(),
-            make: "Unknown".into(),
-            model: "Unknown".into(),
-            serial_number: "Unknown".into(),
-        },
-    );
-    for mode in modes {
-        output.add_mode(WlMode::from(*mode));
-    }
-    output.set_preferred(preferred_wl_mode);
-    output.change_current_state(
-        Some(wl_mode),
-        None,
-        Some(state.settings.output_scale_settings().smithay_scale()),
-        Some((0, 0).into()),
-    );
-
-    let planes = output_manager.lock().device().planes(&crtc)?;
-    let drm_output = output_manager
-        .lock()
-        .initialize_output::<_, TtyRenderElement>(
-            crtc,
-            drm_mode,
-            &[connector.handle()],
-            &output,
-            Some(planes),
-            &mut renderer,
-            &DrmOutputRenderElements::default(),
-        )?;
-
-    let output_global = output.create_global::<Lucompositor>(&state.display_handle);
-    state.space.map_output(&output, (0, 0));
     state.session = Some(session.clone());
     let runtime = Rc::new(RefCell::new(TtyRuntime {
         _session: session.clone(),
-        _output_global: output_global,
+        drm_node,
+        scanner: DrmScanner::new(),
         output_manager,
-        output,
-        drm_output,
+        outputs: Vec::new(),
         renderer,
         fallback_color: state.settings.fallback_color(),
-        frame_in_flight: false,
         session_active: true,
     }));
+    runtime.borrow_mut().rescan_connectors(state);
+    if runtime.borrow().outputs.is_empty() {
+        return Err("no connected desktop display was found".into());
+    }
 
     let drm_runtime = runtime.clone();
     event_loop
@@ -221,14 +307,22 @@ pub fn init_tty(
             match event {
                 DrmEvent::VBlank(crtc) => {
                     let mut runtime = drm_runtime.borrow_mut();
-                    if crtc == runtime.drm_output.crtc() {
-                        match runtime.drm_output.frame_submitted() {
+                    if let Some(entry) = runtime
+                        .outputs
+                        .iter_mut()
+                        .find(|entry| entry.crtc == crtc || entry.drm_output.crtc() == crtc)
+                    {
+                        match entry.drm_output.frame_submitted() {
                             Ok(_) => {
-                                runtime.frame_in_flight = false;
+                                entry.frame_in_flight = false;
                             }
                             Err(error) => {
-                                runtime.frame_in_flight = false;
-                                tracing::warn!(?error, "failed to complete DRM frame");
+                                entry.frame_in_flight = false;
+                                tracing::warn!(
+                                    ?error,
+                                    output = %entry.output.name(),
+                                    "failed to complete DRM frame"
+                                );
                             }
                         }
                     }
@@ -238,6 +332,28 @@ pub fn init_tty(
                 }
             }
         })?;
+
+    let udev_runtime = runtime.clone();
+    event_loop.handle().insert_source(udev, move |event, _, state| {
+        match event {
+            UdevEvent::Changed { device_id } => {
+                let mut runtime = udev_runtime.borrow_mut();
+                if DrmNode::from_dev_id(device_id).ok() == Some(runtime.drm_node) {
+                    runtime.rescan_connectors(state);
+                }
+            }
+            UdevEvent::Removed { device_id } => {
+                let mut runtime = udev_runtime.borrow_mut();
+                if DrmNode::from_dev_id(device_id).ok() == Some(runtime.drm_node) {
+                    let handles: Vec<_> = runtime.outputs.iter().map(|entry| entry.connector).collect();
+                    for handle in handles {
+                        runtime.disconnect_connector(state, handle);
+                    }
+                }
+            }
+            UdevEvent::Added { .. } => {}
+        }
+    })?;
 
     let mut libinput =
         smithay::reexports::input::Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(
@@ -283,8 +399,11 @@ pub fn init_tty(
                 match activation {
                     Ok(()) => {
                         let mut runtime = session_runtime.borrow_mut();
-                        runtime.frame_in_flight = false;
+                        for entry in &mut runtime.outputs {
+                            entry.frame_in_flight = false;
+                        }
                         runtime.session_active = true;
+                        runtime.rescan_connectors(state);
                         tracing::info!("TTY session activated");
                     }
                     Err(error) => tracing::error!(?error, "failed to reactivate DRM output"),
@@ -293,19 +412,49 @@ pub fn init_tty(
         },
     )?;
 
-    let initial_refresh = output_frame_interval(&runtime.borrow().output);
+    let initial_refresh = runtime
+        .borrow()
+        .outputs
+        .iter()
+        .map(|entry| output_frame_interval(&entry.output))
+        .min()
+        .unwrap_or(Duration::from_millis(16));
     event_loop.handle().insert_source(
         Timer::from_duration(initial_refresh),
         move |_, _, state| {
             let next_refresh = {
                 let mut runtime = runtime.borrow_mut();
-                if runtime.session_active && !runtime.frame_in_flight {
-                    let outcome = render_frame(state, &mut runtime);
-                    post_repaint(outcome, || {
-                        send_frame_callbacks(state, &runtime.output, Some(Duration::from_secs(1)));
-                    });
+                if runtime.session_active {
+                    let fallback_color = runtime.fallback_color;
+                    let TtyRuntime {
+                        outputs, renderer, ..
+                    } = &mut *runtime;
+                    for entry in outputs.iter_mut() {
+                        if !entry.frame_in_flight {
+                            let (outcome, queued) = render_output_frame(
+                                state,
+                                renderer,
+                                &mut entry.drm_output,
+                                &entry.output,
+                                fallback_color,
+                            );
+                            entry.frame_in_flight = queued;
+                            post_repaint(outcome, || {
+                                send_frame_callbacks(
+                                    state,
+                                    &entry.output,
+                                    Some(Duration::from_secs(1)),
+                                );
+                            });
+                        }
+                    }
                 }
-                output_frame_interval(&runtime.output)
+                runtime
+                    .outputs
+                    .iter()
+                    .map(|entry| output_frame_interval(&entry.output))
+                    .min()
+                    .unwrap_or(Duration::from_millis(16))
             };
             if let Err(error) = state.display_handle.flush_clients() {
                 tracing::warn!(?error, "failed to flush Wayland clients");
@@ -359,61 +508,66 @@ fn output_frame_interval(output: &Output) -> Duration {
         .unwrap_or(Duration::from_millis(16))
 }
 
-fn render_frame(state: &mut Lucompositor, runtime: &mut TtyRuntime) -> RepaintOutcome {
-    let fullscreen_space = state.fullscreen_space_for_output(&runtime.output);
+fn render_output_frame(
+    state: &mut Lucompositor,
+    renderer: &mut GlesRenderer,
+    drm_output: &mut TtyDrmOutput,
+    output: &Output,
+    fallback_color: [f32; 4],
+) -> (RepaintOutcome, bool) {
+    let fullscreen_space = state.fullscreen_space_for_output(output);
     let render_spaces = fullscreen_space
         .as_ref()
         .map_or_else(|| vec![&state.space], |space| vec![space]);
-    let clear_color = frame_clear_color(fullscreen_space.is_some(), runtime.fallback_color);
-    let Some(output_geometry) = state.space.output_geometry(&runtime.output) else {
-        tracing::warn!("DRM output is not mapped in the compositor space");
-        return RepaintOutcome::Failed;
+    let clear_color = frame_clear_color(fullscreen_space.is_some(), fallback_color);
+    let Some(output_geometry) = state.space.output_geometry(output) else {
+        tracing::warn!(output = %output.name(), "DRM output is not mapped in the compositor space");
+        return (RepaintOutcome::Failed, false);
     };
     let mut elements = Vec::new();
     if let Some(pointer) = state.seat.get_pointer() {
-        match render_cursor_elements(
-            &mut runtime.renderer,
-            &state.cursor_status,
-            pointer.current_location() - output_geometry.loc.to_f64(),
-            runtime.output.current_scale().fractional_scale(),
-            &state.cursor_buffer,
-        ) {
-            Ok(cursor_elements) => elements.extend(cursor_elements.into_iter().map(TtyRenderElement::from)),
-            Err(error) => tracing::warn!(?error, "failed to render cursor"),
+        let pointer_loc = pointer.current_location();
+        let margin = 128.0;
+        let near_output = pointer_loc.x >= output_geometry.loc.x as f64 - margin
+            && pointer_loc.x <= (output_geometry.loc.x + output_geometry.size.w) as f64 + margin
+            && pointer_loc.y >= output_geometry.loc.y as f64 - margin
+            && pointer_loc.y <= (output_geometry.loc.y + output_geometry.size.h) as f64 + margin;
+        if near_output {
+            match render_cursor_elements(
+                renderer,
+                &state.cursor_status,
+                pointer_loc - output_geometry.loc.to_f64(),
+                output.current_scale().fractional_scale(),
+                &state.cursor_buffer,
+            ) {
+                Ok(cursor_elements) => {
+                    elements.extend(cursor_elements.into_iter().map(TtyRenderElement::from))
+                }
+                Err(error) => tracing::warn!(?error, "failed to render cursor"),
+            }
         }
     }
 
-    match space_render_elements::<_, Window, _>(
-        &mut runtime.renderer,
-        render_spaces,
-        &runtime.output,
-        1.0,
-    ) {
+    match space_render_elements::<_, Window, _>(renderer, render_spaces, output, 1.0) {
         Ok(space_elements) => elements.extend(space_elements.into_iter().map(TtyRenderElement::from)),
         Err(error) => {
-            tracing::warn!(?error, "failed to collect output render elements");
-            return RepaintOutcome::Failed;
+            tracing::warn!(?error, output = %output.name(), "failed to collect output render elements");
+            return (RepaintOutcome::Failed, false);
         }
     };
 
-    match runtime.drm_output.render_frame(
-        &mut runtime.renderer,
-        &elements,
-        clear_color,
-        FrameFlags::DEFAULT,
-    ) {
-        Ok(result) if !result.is_empty => match runtime.drm_output.queue_frame(()) {
-            Ok(()) => runtime.frame_in_flight = true,
+    match drm_output.render_frame(renderer, &elements, clear_color, FrameFlags::DEFAULT) {
+        Ok(result) if !result.is_empty => match drm_output.queue_frame(()) {
+            Ok(()) => (RepaintOutcome::Submitted, true),
             Err(error) => {
-                tracing::warn!(?error, "failed to queue DRM frame");
-                return RepaintOutcome::Failed;
+                tracing::warn!(?error, output = %output.name(), "failed to queue DRM frame");
+                (RepaintOutcome::Failed, false)
             }
         },
-        Ok(_) => return RepaintOutcome::NoDamage,
+        Ok(_) => (RepaintOutcome::NoDamage, false),
         Err(error) => {
-            tracing::warn!(?error, "failed to render DRM frame");
-            return RepaintOutcome::Failed;
+            tracing::warn!(?error, output = %output.name(), "failed to render DRM frame");
+            (RepaintOutcome::Failed, false)
         }
     }
-    RepaintOutcome::Submitted
 }

@@ -50,7 +50,7 @@ pub fn init_winit(
     );
     output.set_preferred(mode);
 
-    state.space.map_output(&output, (0, 0));
+    state.attach_output(&output);
     let fallback_color = state.settings.fallback_color();
 
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
@@ -66,7 +66,7 @@ pub fn init_winit(
                     size,
                     refresh: 60_000,
                 };
-                state.space.map_output(&output, (0, 0));
+                state.attach_output(&output);
                 output.change_current_state(Some(mode), None, None, None);
                 output.set_preferred(mode);
                 let mut layer_map = layer_map_for_output(&output);

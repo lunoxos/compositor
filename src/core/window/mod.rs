@@ -20,7 +20,10 @@ use smithay::{
 
 use crate::{
     compositor::Lucompositor,
-    core::placement::{self, PlacementPolicy},
+    core::{
+        input::{clamp_pointer_to_outputs, output_geometries},
+        placement::{self, PlacementPolicy},
+    },
 };
 
 pub struct MinimizedWindow {
@@ -332,6 +335,14 @@ impl Lucompositor {
     }
 
     pub(crate) fn maximize_window(&mut self, surface: &ToplevelSurface) {
+        self.maximize_window_on_output(surface, None);
+    }
+
+    pub(crate) fn maximize_window_on_output(
+        &mut self,
+        surface: &ToplevelSurface,
+        target_output: Option<Output>,
+    ) {
         let wl_surface = surface.wl_surface().clone();
         if self.fullscreen_windows.contains_key(&wl_surface) {
             self.leave_fullscreen(surface);
@@ -342,8 +353,8 @@ impl Lucompositor {
         let Some(location) = self.space.element_location(&window) else {
             return;
         };
-        let Some(output_geometry) = self
-            .output_for_window(&window)
+        let Some(output_geometry) = target_output
+            .or_else(|| self.output_for_window(&window))
             .and_then(|output| self.usable_geometry_for_output(&output))
         else {
             return;
@@ -409,6 +420,15 @@ impl Lucompositor {
     }
 
     pub(crate) fn tile_window(&mut self, surface: &ToplevelSurface, side: TileSide) {
+        self.tile_window_on_output(surface, side, None);
+    }
+
+    pub(crate) fn tile_window_on_output(
+        &mut self,
+        surface: &ToplevelSurface,
+        side: TileSide,
+        target_output: Option<Output>,
+    ) {
         let wl_surface = surface.wl_surface().clone();
         if self.fullscreen_windows.contains_key(&wl_surface) {
             self.leave_fullscreen(surface);
@@ -427,8 +447,8 @@ impl Lucompositor {
         let Some(location) = self.space.element_location(&window) else {
             return;
         };
-        let Some(usable_geometry) = self
-            .output_for_window(&window)
+        let Some(usable_geometry) = target_output
+            .or_else(|| self.output_for_window(&window))
             .and_then(|output| self.usable_geometry_for_output(&output))
         else {
             return;
@@ -1094,12 +1114,251 @@ impl Lucompositor {
         self.sync_foreign_activated(None);
     }
 
+    pub(crate) fn attach_output(&mut self, output: &Output) {
+        if self.space.output_geometry(output).is_none() {
+            let existing = output_geometries(&self.space);
+            let origin = next_horizontal_output_origin(&existing);
+            self.space.map_output(output, origin);
+        }
+        self.update_fractional_scales_for_all_surfaces(
+            self.applied_output_scale.preferred_client_scale(),
+        );
+    }
+
+    pub(crate) fn detach_output(&mut self, output: &Output) {
+        let fullscreen_surfaces: Vec<WlSurface> = self
+            .fullscreen_windows
+            .iter()
+            .filter_map(|(surface, fullscreen)| {
+                (fullscreen.output == *output).then_some(surface.clone())
+            })
+            .collect();
+        for surface in fullscreen_surfaces {
+            if let Some(toplevel) = self.toplevel_for_surface(&surface) {
+                self.leave_fullscreen(&toplevel);
+            } else {
+                self.fullscreen_windows.remove(&surface);
+            }
+        }
+
+        let hidden_fs_surfaces: Vec<WlSurface> = self
+            .hidden_workspace_fullscreen
+            .iter()
+            .filter_map(|(surface, fullscreen)| {
+                (fullscreen.output == *output).then_some(surface.clone())
+            })
+            .collect();
+        for surface in hidden_fs_surfaces {
+            if let Some(fullscreen) = self.hidden_workspace_fullscreen.remove(&surface) {
+                if let Some(toplevel) = self.toplevel_for_surface(&surface) {
+                    toplevel.with_pending_state(|state| {
+                        state.states.unset(xdg_toplevel::State::Fullscreen);
+                        state.fullscreen_output = None;
+                        state.size = Some(fullscreen.restore_geometry.size);
+                        if fullscreen.was_maximized {
+                            state.states.set(xdg_toplevel::State::Maximized);
+                        }
+                    });
+                    toplevel.send_pending_configure();
+                }
+                if let Some(hidden) = self.hidden_workspace_windows.get_mut(&surface) {
+                    hidden.location = fullscreen.restore_geometry.loc;
+                }
+            }
+        }
+
+        self.space.unmap_output(output);
+        self.relayout_outputs_horizontally();
+        self.evacuate_windows_outside_outputs();
+        self.clamp_pointer_into_outputs();
+        self.update_fractional_scales_for_all_surfaces(
+            self.applied_output_scale.preferred_client_scale(),
+        );
+    }
+
+    fn relayout_outputs_horizontally(&mut self) {
+        let mut outputs: Vec<(Output, Rectangle<i32, Logical>)> = self
+            .space
+            .outputs()
+            .filter_map(|output| {
+                self.space
+                    .output_geometry(output)
+                    .map(|geo| (output.clone(), geo))
+            })
+            .collect();
+        outputs.sort_by_key(|(_, geo)| (geo.loc.x, geo.loc.y));
+
+        let mut next_x = 0;
+        let mut shifts: Vec<(Rectangle<i32, Logical>, Point<i32, Logical>)> = Vec::new();
+        for (output, old_geo) in outputs {
+            let target = Point::from((next_x, 0));
+            if old_geo.loc != target {
+                shifts.push((old_geo, target - old_geo.loc));
+                self.space.map_output(&output, target);
+            }
+            next_x += old_geo.size.w;
+        }
+
+        if shifts.is_empty() {
+            return;
+        }
+
+        let mapped: Vec<Window> = self.space.elements().cloned().collect();
+        for window in mapped {
+            let Some(geo) = self.space.element_geometry(&window) else {
+                continue;
+            };
+            let center = window_center(geo).to_i32_round();
+            if let Some((_, delta)) = shifts
+                .iter()
+                .find(|(old_geo, _)| rect_contains_point(*old_geo, center))
+            {
+                self.space.map_element(window, geo.loc + *delta, false);
+            }
+        }
+
+        for minimized in self.minimized_windows.values_mut() {
+            let size = minimized.window.geometry().size;
+            let center = window_center(Rectangle::new(minimized.location, size)).to_i32_round();
+            if let Some((_, delta)) = shifts
+                .iter()
+                .find(|(old_geo, _)| rect_contains_point(*old_geo, center))
+            {
+                minimized.location += *delta;
+            }
+        }
+        for hidden in self.hidden_workspace_windows.values_mut() {
+            let size = hidden.window.geometry().size;
+            let center = window_center(Rectangle::new(hidden.location, size)).to_i32_round();
+            if let Some((_, delta)) = shifts
+                .iter()
+                .find(|(old_geo, _)| rect_contains_point(*old_geo, center))
+            {
+                hidden.location += *delta;
+            }
+        }
+        for restore in self.maximized_windows.values_mut() {
+            let center = window_center(*restore).to_i32_round();
+            if let Some((_, delta)) = shifts
+                .iter()
+                .find(|(old_geo, _)| rect_contains_point(*old_geo, center))
+            {
+                restore.loc += *delta;
+            }
+        }
+        for tiled in self.tiled_windows.values_mut() {
+            let center = window_center(tiled.restore_geometry).to_i32_round();
+            if let Some((_, delta)) = shifts
+                .iter()
+                .find(|(old_geo, _)| rect_contains_point(*old_geo, center))
+            {
+                tiled.restore_geometry.loc += *delta;
+            }
+        }
+        for fullscreen in self.fullscreen_windows.values_mut() {
+            let center = window_center(fullscreen.restore_geometry).to_i32_round();
+            if let Some((_, delta)) = shifts
+                .iter()
+                .find(|(old_geo, _)| rect_contains_point(*old_geo, center))
+            {
+                fullscreen.restore_geometry.loc += *delta;
+            }
+        }
+        for fullscreen in self.hidden_workspace_fullscreen.values_mut() {
+            let center = window_center(fullscreen.restore_geometry).to_i32_round();
+            if let Some((_, delta)) = shifts
+                .iter()
+                .find(|(old_geo, _)| rect_contains_point(*old_geo, center))
+            {
+                fullscreen.restore_geometry.loc += *delta;
+            }
+        }
+    }
+
+    fn evacuate_windows_outside_outputs(&mut self) {
+        let Some(fallback) = self.space.outputs().next().cloned() else {
+            return;
+        };
+        let Some(fallback_area) = self.usable_geometry_for_output(&fallback) else {
+            return;
+        };
+        let surviving = output_geometries(&self.space);
+
+        let mapped: Vec<Window> = self.space.elements().cloned().collect();
+        for window in mapped {
+            let Some(geo) = self.space.element_geometry(&window) else {
+                continue;
+            };
+            let center = window_center(geo).to_i32_round();
+            if !point_in_any_output(center, &surviving) {
+                let target = relocate_rect_to_area(geo, fallback_area);
+                self.space.map_element(window.clone(), target, false);
+                self.reapply_snap_geometry_for_window(&window);
+            }
+        }
+
+        for minimized in self.minimized_windows.values_mut() {
+            let rect = Rectangle::new(minimized.location, minimized.window.geometry().size);
+            let center = window_center(rect).to_i32_round();
+            if !point_in_any_output(center, &surviving) {
+                minimized.location = relocate_rect_to_area(rect, fallback_area);
+            }
+        }
+        for hidden in self.hidden_workspace_windows.values_mut() {
+            let rect = Rectangle::new(hidden.location, hidden.window.geometry().size);
+            let center = window_center(rect).to_i32_round();
+            if !point_in_any_output(center, &surviving) {
+                hidden.location = relocate_rect_to_area(rect, fallback_area);
+            }
+        }
+        for restore in self.maximized_windows.values_mut() {
+            let center = window_center(*restore).to_i32_round();
+            if !point_in_any_output(center, &surviving) {
+                restore.loc = relocate_rect_to_area(*restore, fallback_area);
+            }
+        }
+        for tiled in self.tiled_windows.values_mut() {
+            let center = window_center(tiled.restore_geometry).to_i32_round();
+            if !point_in_any_output(center, &surviving) {
+                tiled.restore_geometry.loc =
+                    relocate_rect_to_area(tiled.restore_geometry, fallback_area);
+            }
+        }
+    }
+
+    fn clamp_pointer_into_outputs(&mut self) {
+        let outputs = output_geometries(&self.space);
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let current = pointer.current_location();
+        let Some(clamped) = clamp_pointer_to_outputs(current, &outputs) else {
+            return;
+        };
+        if clamped != current {
+            let focus = self.surface_under(clamped);
+            pointer.motion(
+                self,
+                focus,
+                &MotionEvent {
+                    location: clamped,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: InputTime::now(),
+                },
+            );
+            pointer.frame(self);
+        }
+    }
+
     pub(crate) fn resize_maximized_windows_for_output(&mut self, output: &Output) {
         let Some(output_geometry) = self.usable_geometry_for_output(output) else {
             return;
         };
         let windows: Vec<_> = self.space.elements().cloned().collect();
         for window in windows {
+            if self.output_for_window(&window).as_ref() != Some(output) {
+                continue;
+            }
             let Some(toplevel) = window.toplevel().cloned() else {
                 continue;
             };
@@ -1171,6 +1430,43 @@ pub fn tile_geometry(area: Rectangle<i32, Logical>, side: TileSide) -> Rectangle
     }
 }
 
+fn rect_contains_point(rect: Rectangle<i32, Logical>, point: Point<i32, Logical>) -> bool {
+    point.x >= rect.loc.x
+        && point.x < rect.loc.x + rect.size.w
+        && point.y >= rect.loc.y
+        && point.y < rect.loc.y + rect.size.h
+}
+
+pub(crate) fn point_in_any_output(
+    point: Point<i32, Logical>,
+    outputs: &[Rectangle<i32, Logical>],
+) -> bool {
+    outputs.iter().any(|geo| rect_contains_point(*geo, point))
+}
+
+pub(crate) fn next_horizontal_output_origin(
+    existing: &[Rectangle<i32, Logical>],
+) -> Point<i32, Logical> {
+    let next_x = existing
+        .iter()
+        .map(|geo| geo.loc.x + geo.size.w)
+        .max()
+        .unwrap_or(0);
+    Point::from((next_x, 0))
+}
+
+pub(crate) fn relocate_rect_to_area(
+    rect: Rectangle<i32, Logical>,
+    area: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    let max_x = area.loc.x + (area.size.w - rect.size.w).max(0);
+    let max_y = area.loc.y + (area.size.h - rect.size.h).max(0);
+    Point::from((
+        rect.loc.x.clamp(area.loc.x, max_x),
+        rect.loc.y.clamp(area.loc.y, max_y),
+    ))
+}
+
 fn window_center(geometry: Rectangle<i32, Logical>) -> Point<f64, Logical> {
     Point::from((
         geometry.loc.x + geometry.size.w / 2,
@@ -1197,8 +1493,37 @@ fn maximized_drag_restore_location(
 
 #[cfg(test)]
 mod tests {
-    use super::{TileSide, maximized_drag_restore_location, tile_geometry, window_center};
-    use smithay::utils::{Point, Rectangle};
+    use super::{
+        TileSide, maximized_drag_restore_location, next_horizontal_output_origin,
+        point_in_any_output, relocate_rect_to_area, tile_geometry, window_center,
+    };
+    use crate::compositor::Lucompositor;
+    use smithay::{
+        backend::input::InputTime,
+        input::pointer::MotionEvent,
+        output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+        utils::{Point, Rectangle, SERIAL_COUNTER},
+    };
+
+    fn virtual_output(name: &str, width: i32, height: i32) -> Output {
+        let output = Output::new(
+            name.to_string(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Test".into(),
+                model: "Virtual".into(),
+                serial_number: "1".into(),
+            },
+        );
+        let mode = Mode {
+            size: (width, height).into(),
+            refresh: 60_000,
+        };
+        output.change_current_state(Some(mode), None, Some(Scale::Integer(1)), None);
+        output.set_preferred(mode);
+        output
+    }
 
     #[test]
     fn computes_window_center() {
@@ -1239,5 +1564,182 @@ mod tests {
         assert_eq!(left, Rectangle::new((0, 48).into(), (682, 720).into()));
         assert_eq!(right, Rectangle::new((682, 48).into(), (683, 720).into()));
         assert_eq!(left.size.w + right.size.w, area.size.w);
+    }
+
+    #[test]
+    fn tiles_secondary_monitor_respecting_origin_and_panel_zone() {
+        let area = Rectangle::new((1920, 0).into(), (2560, 1392).into());
+        let left = tile_geometry(area, TileSide::Left);
+        let right = tile_geometry(area, TileSide::Right);
+        assert_eq!(left, Rectangle::new((1920, 0).into(), (1280, 1392).into()));
+        assert_eq!(
+            right,
+            Rectangle::new((3200, 0).into(), (1280, 1392).into())
+        );
+    }
+
+    #[test]
+    fn computes_horizontal_output_origins_and_relocation_clamping() {
+        assert_eq!(next_horizontal_output_origin(&[]), Point::from((0, 0)));
+        let one = [Rectangle::new((0, 0).into(), (1920, 1080).into())];
+        assert_eq!(next_horizontal_output_origin(&one), Point::from((1920, 0)));
+        let two = [
+            Rectangle::new((0, 0).into(), (1920, 1080).into()),
+            Rectangle::new((1920, 0).into(), (2560, 1440).into()),
+        ];
+        assert_eq!(next_horizontal_output_origin(&two), Point::from((4480, 0)));
+
+        assert!(point_in_any_output(Point::from((1920, 1200)), &two));
+        assert!(!point_in_any_output(Point::from((500, 1200)), &two));
+
+        let target_area = Rectangle::new((0, 48).into(), (1920, 1032).into());
+        assert_eq!(
+            relocate_rect_to_area(
+                Rectangle::new((2400, 1300).into(), (800, 600).into()),
+                target_area,
+            ),
+            Point::from((1120, 480))
+        );
+        assert_eq!(
+            relocate_rect_to_area(
+                Rectangle::new((-200, -50).into(), (2200, 1200).into()),
+                target_area,
+            ),
+            Point::from((0, 48))
+        );
+    }
+
+    #[test]
+    fn attaches_multiple_virtual_monitors_side_by_side_and_tracks_pointer_target() {
+        let (_event_loop, mut state, _guard) = Lucompositor::new_for_test();
+        let edp = virtual_output("eDP-1", 1920, 1080);
+        let dp = virtual_output("DP-1", 2560, 1440);
+        let hdmi = virtual_output("HDMI-A-1", 1280, 1024);
+
+        state.attach_output(&edp);
+        state.attach_output(&dp);
+        state.attach_output(&hdmi);
+        // Re-attaching an existing output is a no-op on its coordinates.
+        state.attach_output(&dp);
+
+        assert_eq!(
+            state.space.output_geometry(&edp),
+            Some(Rectangle::new((0, 0).into(), (1920, 1080).into()))
+        );
+        assert_eq!(
+            state.space.output_geometry(&dp),
+            Some(Rectangle::new((1920, 0).into(), (2560, 1440).into()))
+        );
+        assert_eq!(
+            state.space.output_geometry(&hdmi),
+            Some(Rectangle::new((4480, 0).into(), (1280, 1024).into()))
+        );
+
+        let pointer = state.seat.get_pointer().unwrap();
+        for (pos, expected_name) in [
+            ((500.0, 500.0), "eDP-1"),
+            ((2400.0, 900.0), "DP-1"),
+            ((4800.0, 300.0), "HDMI-A-1"),
+        ] {
+            pointer.motion(
+                &mut state,
+                None,
+                &MotionEvent {
+                    location: Point::from(pos),
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: InputTime::now(),
+                },
+            );
+            pointer.frame(&mut state);
+            assert_eq!(
+                state.output_for_new_window().map(|o| o.name()),
+                Some(expected_name.to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn hotplug_unplugging_repacks_outputs_and_rescues_pointer() {
+        let (_event_loop, mut state, _guard) = Lucompositor::new_for_test();
+        let edp = virtual_output("eDP-1", 1920, 1080);
+        let dp = virtual_output("DP-1", 2560, 1440);
+        let hdmi = virtual_output("HDMI-A-1", 1280, 1024);
+
+        state.attach_output(&edp);
+        state.attach_output(&dp);
+        state.attach_output(&hdmi);
+
+        // Unplug middle monitor (DP-1): HDMI-A-1 packs cleanly next to eDP-1.
+        let pointer = state.seat.get_pointer().unwrap();
+        pointer.motion(
+            &mut state,
+            None,
+            &MotionEvent {
+                location: Point::from((5000.0, 500.0)),
+                serial: SERIAL_COUNTER.next_serial(),
+                time: InputTime::now(),
+            },
+        );
+        pointer.frame(&mut state);
+
+        state.detach_output(&dp);
+        assert!(state.space.output_geometry(&dp).is_none());
+        assert_eq!(
+            state.space.output_geometry(&edp),
+            Some(Rectangle::new((0, 0).into(), (1920, 1080).into()))
+        );
+        assert_eq!(
+            state.space.output_geometry(&hdmi),
+            Some(Rectangle::new((1920, 0).into(), (1280, 1024).into()))
+        );
+        // Pointer was clamped into the surviving outputs.
+        let ptr_after_mid = pointer.current_location();
+        assert!(ptr_after_mid.x <= 3199.99);
+
+        // Unplug primary (eDP-1): HDMI-A-1 shifts to origin (0, 0).
+        pointer.motion(
+            &mut state,
+            None,
+            &MotionEvent {
+                location: Point::from((200.0, 1050.0)),
+                serial: SERIAL_COUNTER.next_serial(),
+                time: InputTime::now(),
+            },
+        );
+        pointer.frame(&mut state);
+        state.detach_output(&edp);
+        assert_eq!(
+            state.space.output_geometry(&hdmi),
+            Some(Rectangle::new((0, 0).into(), (1280, 1024).into()))
+        );
+        let ptr_after_primary = pointer.current_location();
+        assert!(ptr_after_primary.x >= 0.0 && ptr_after_primary.x < 1280.0);
+        assert!(ptr_after_primary.y >= 0.0 && ptr_after_primary.y < 1024.0);
+
+        // Unplug last monitor (0 outputs) and re-plug a fresh monitor cleanly.
+        state.detach_output(&hdmi);
+        assert_eq!(state.space.outputs().count(), 0);
+        let replugged = virtual_output("DP-2", 3840, 2160);
+        state.attach_output(&replugged);
+        assert_eq!(
+            state.space.output_geometry(&replugged),
+            Some(Rectangle::new((0, 0).into(), (3840, 2160).into()))
+        );
+    }
+
+    #[test]
+    fn sync_output_scale_updates_every_connected_output() {
+        let (_event_loop, mut state, _guard) = Lucompositor::new_for_test();
+        let edp = virtual_output("eDP-1", 1920, 1080);
+        let dp = virtual_output("DP-1", 2560, 1440);
+        state.attach_output(&edp);
+        state.attach_output(&dp);
+
+        state.settings.set_output_scale_for_test(1.25);
+        state.settings.poll();
+        state.sync_output_scale();
+
+        assert!((edp.current_scale().fractional_scale() - 1.25).abs() < 1e-6);
+        assert!((dp.current_scale().fractional_scale() - 1.25).abs() < 1e-6);
     }
 }
