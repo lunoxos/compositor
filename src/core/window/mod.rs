@@ -493,37 +493,6 @@ impl Lucompositor {
         Some(location)
     }
 
-    pub(crate) fn snap_window_to_edge(
-        &mut self,
-        window: &Window,
-        pointer_location: Point<f64, Logical>,
-    ) {
-        let Some(toplevel) = window.toplevel().cloned() else {
-            return;
-        };
-        let Some(output) = self
-            .space
-            .output_under(pointer_location)
-            .next()
-            .cloned()
-            .or_else(|| self.output_for_window(window))
-        else {
-            return;
-        };
-        let Some(area) = self.usable_geometry_for_output(&output) else {
-            return;
-        };
-
-        const EDGE_SNAP_THRESHOLD: f64 = 16.0;
-        if pointer_location.y <= area.loc.y as f64 + EDGE_SNAP_THRESHOLD {
-            self.maximize_window(&toplevel);
-        } else if pointer_location.x <= area.loc.x as f64 + EDGE_SNAP_THRESHOLD {
-            self.tile_window(&toplevel, TileSide::Left);
-        } else if pointer_location.x >= (area.loc.x + area.size.w) as f64 - EDGE_SNAP_THRESHOLD {
-            self.tile_window(&toplevel, TileSide::Right);
-        }
-    }
-
     pub(crate) fn fullscreen_window(
         &mut self,
         surface: &ToplevelSurface,

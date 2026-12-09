@@ -130,12 +130,7 @@ impl XdgShellHandler for Lucompositor {
             };
             self.raise_with_attached(&window);
 
-            let grab = MoveSurfaceGrab {
-                start_data,
-                window,
-                initial_window_location,
-                started: false,
-            };
+            let grab = MoveSurfaceGrab::new(start_data, window, initial_window_location);
 
             pointer.set_grab(self, grab, serial, Focus::Clear);
         }
