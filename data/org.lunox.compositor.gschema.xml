@@ -38,6 +38,11 @@
       <summary>Allow switching virtual terminals</summary>
       <description>Allow switching to another virtual terminal using Ctrl+Alt+F1 through Ctrl+Alt+F12. Disable for locked-down or kiosk setups.</description>
     </key>
+    <key name="workspaces-enabled" type="b">
+      <default>true</default>
+      <summary>Enable workspaces</summary>
+      <description>When disabled, all windows share a single desktop: workspace switching shortcuts are ignored and the taskbar hides its workspace switcher. The setting is announced when a client connects, so restart the shell after changing it.</description>
+    </key>
     <key name="workspace-count" type="u">
       <default>1</default>
       <range min="1" max="9"/>

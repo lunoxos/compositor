@@ -181,7 +181,11 @@ impl WorkspaceHandler for Lucompositor {
     }
 
     fn workspace_total(&self) -> usize {
-        self.workspace_count()
+        if self.settings.workspaces_enabled() {
+            self.workspace_count()
+        } else {
+            0
+        }
     }
 
     fn activate_workspace(&mut self, index: usize) {

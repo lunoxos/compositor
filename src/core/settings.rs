@@ -220,8 +220,16 @@ impl CompositorSettings {
         self.settings.boolean("allow-vt-switching")
     }
 
+    pub fn workspaces_enabled(&self) -> bool {
+        self.settings.boolean("workspaces-enabled")
+    }
+
     /// How many workspaces to create, clamped to the shortcuts the compositor binds.
+    /// A single workspace when workspaces are disabled.
     pub fn workspace_count(&self) -> usize {
+        if !self.workspaces_enabled() {
+            return 1;
+        }
         self.settings
             .uint("workspace-count")
             .clamp(1, MAX_WORKSPACE_COUNT as u32) as usize
@@ -636,12 +644,20 @@ mod tests {
     }
 
     #[test]
-    fn workspace_count_defaults_to_nine_and_follows_the_setting() {
+    fn workspace_count_defaults_to_one_and_follows_the_setting() {
         let (settings, _) = memory_settings();
-        assert_eq!(settings.workspace_count(), 9);
+        assert!(settings.workspaces_enabled());
+        assert_eq!(settings.workspace_count(), 1);
 
         settings.settings.set_uint("workspace-count", 3).unwrap();
         assert_eq!(settings.workspace_count(), 3);
+
+        settings
+            .settings
+            .set_boolean("workspaces-enabled", false)
+            .unwrap();
+        assert!(!settings.workspaces_enabled());
+        assert_eq!(settings.workspace_count(), 1);
     }
 
     #[test]

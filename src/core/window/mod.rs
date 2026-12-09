@@ -870,8 +870,18 @@ impl Lucompositor {
         self.settings.workspace_count()
     }
 
-    /// Keep the active workspace inside `workspace-count` after it shrinks.
+    /// Keep the active workspace inside `workspace-count` after it shrinks,
+    /// and bring every window back to the single desktop when workspaces are disabled.
     pub(crate) fn reconcile_workspace_count(&mut self) {
+        if !self.settings.workspaces_enabled() {
+            for workspace in self.window_workspaces.values_mut() {
+                *workspace = 0;
+            }
+            if self.active_workspace != 0 || !self.hidden_workspace_windows.is_empty() {
+                self.switch_workspace_inner(0, true);
+            }
+            return;
+        }
         let count = self.workspace_count();
         if self.active_workspace >= count {
             self.switch_workspace(count - 1);
@@ -885,7 +895,13 @@ impl Lucompositor {
     }
 
     pub(crate) fn switch_workspace(&mut self, target: usize) {
-        if target >= self.workspace_count() || target == self.active_workspace {
+        self.switch_workspace_inner(target, false);
+    }
+
+    /// `force` re-runs the switch even when `target` is already active, which
+    /// `reconcile_workspace_count` needs to un-hide stranded windows.
+    fn switch_workspace_inner(&mut self, target: usize, force: bool) {
+        if target >= self.workspace_count() || (target == self.active_workspace && !force) {
             return;
         }
         self.cancel_window_switcher();
