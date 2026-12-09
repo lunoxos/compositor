@@ -31,7 +31,9 @@ pub struct MinimizedWindow {
     pub location: Point<i32, Logical>,
 }
 
-pub const WORKSPACE_COUNT: usize = 9;
+/// Upper bound of the `workspace-count` setting, matching the
+/// `switch-workspace-1..9` and `move-to-workspace-1..9` shortcuts.
+pub const MAX_WORKSPACE_COUNT: usize = 9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TileSide {
@@ -864,14 +866,26 @@ impl Lucompositor {
         }
     }
 
+    pub(crate) fn workspace_count(&self) -> usize {
+        self.settings.workspace_count()
+    }
+
+    /// Keep the active workspace inside `workspace-count` after it shrinks.
+    pub(crate) fn reconcile_workspace_count(&mut self) {
+        let count = self.workspace_count();
+        if self.active_workspace >= count {
+            self.switch_workspace(count - 1);
+        }
+    }
+
     pub(crate) fn step_workspace(&mut self, delta: isize) {
         let target = (self.active_workspace as isize + delta)
-            .rem_euclid(WORKSPACE_COUNT as isize) as usize;
+            .rem_euclid(self.workspace_count() as isize) as usize;
         self.switch_workspace(target);
     }
 
     pub(crate) fn switch_workspace(&mut self, target: usize) {
-        if target >= WORKSPACE_COUNT || target == self.active_workspace {
+        if target >= self.workspace_count() || target == self.active_workspace {
             return;
         }
         self.cancel_window_switcher();
@@ -943,10 +957,11 @@ impl Lucompositor {
         }
 
         self.focus_topmost_window();
+        self.workspace_state.notify_active(self.active_workspace);
     }
 
     pub(crate) fn move_window_to_workspace(&mut self, wl_surface: &WlSurface, target: usize) {
-        if target >= WORKSPACE_COUNT {
+        if target >= self.workspace_count() {
             return;
         }
         let surfaces = if self.settings.attach_modal_dialogs()

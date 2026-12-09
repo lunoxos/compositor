@@ -52,6 +52,7 @@ use crate::{
     wayland::{
         clipboard::ClipboardCapture,
         foreign_toplevel::ForeignToplevelManagementState,
+        workspace::WorkspaceState,
     },
 };
 
@@ -92,6 +93,7 @@ pub struct Lucompositor {
     pub fullscreen_windows: HashMap<WlSurface, FullscreenWindow>,
     pub window_parents: HashMap<WlSurface, Option<WlSurface>>,
     pub foreign_toplevel_state: ForeignToplevelManagementState,
+    pub workspace_state: WorkspaceState,
     pub settings: CompositorSettings,
     pub cursor_status: CursorImageStatus,
     pub cursor_buffer: MemoryRenderBuffer,
@@ -168,6 +170,7 @@ impl Lucompositor {
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
         let foreign_toplevel_state = ForeignToplevelManagementState::new::<Self>(&dh);
+        let workspace_state = WorkspaceState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let popups = PopupManager::default();
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
@@ -256,6 +259,7 @@ impl Lucompositor {
             fullscreen_windows: HashMap::new(),
             window_parents: HashMap::new(),
             foreign_toplevel_state,
+            workspace_state,
             settings,
             cursor_status: CursorImageStatus::default_named(),
             cursor_buffer: default_pointer_buffer(),

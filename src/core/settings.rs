@@ -1,6 +1,7 @@
 use crate::core::{
     keybindings::{Action, CustomKeybinding, Keybindings},
     placement::PlacementPolicy,
+    window::MAX_WORKSPACE_COUNT,
 };
 use gio::{
     Settings, SettingsSchema, SettingsSchemaSource,
@@ -217,6 +218,13 @@ impl CompositorSettings {
 
     pub fn allow_vt_switching(&self) -> bool {
         self.settings.boolean("allow-vt-switching")
+    }
+
+    /// How many workspaces to create, clamped to the shortcuts the compositor binds.
+    pub fn workspace_count(&self) -> usize {
+        self.settings
+            .uint("workspace-count")
+            .clamp(1, MAX_WORKSPACE_COUNT as u32) as usize
     }
 
     pub fn keyboard(&self) -> KeyboardSettings {
@@ -625,6 +633,15 @@ mod tests {
         assert_eq!(updated.options.as_deref(), Some("grp:alt_shift_toggle"));
         assert_eq!(updated.repeat_delay, 350);
         assert_eq!(updated.repeat_rate, 40);
+    }
+
+    #[test]
+    fn workspace_count_defaults_to_nine_and_follows_the_setting() {
+        let (settings, _) = memory_settings();
+        assert_eq!(settings.workspace_count(), 9);
+
+        settings.settings.set_uint("workspace-count", 3).unwrap();
+        assert_eq!(settings.workspace_count(), 3);
     }
 
     #[test]

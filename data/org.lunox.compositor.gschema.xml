@@ -38,6 +38,12 @@
       <summary>Allow switching virtual terminals</summary>
       <description>Allow switching to another virtual terminal using Ctrl+Alt+F1 through Ctrl+Alt+F12. Disable for locked-down or kiosk setups.</description>
     </key>
+    <key name="workspace-count" type="u">
+      <default>1</default>
+      <range min="1" max="9"/>
+      <summary>Number of workspaces</summary>
+      <description>How many workspaces the compositor creates and announces to the taskbar. The most recent value is announced when a client connects, so restart the shell after changing it.</description>
+    </key>
     <key name="xkb-layout" type="s">
       <default>''</default>
       <summary>Keyboard layouts</summary>
