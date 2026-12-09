@@ -1,6 +1,7 @@
 pub mod clipboard;
 pub mod compositor;
 pub mod foreign_toplevel;
+pub mod fractional_scale;
 pub mod layer_shell;
 pub mod xdg_activation;
 pub mod xdg_shell;

@@ -6,7 +6,7 @@ use smithay::{
         winit::{self, WinitEvent},
     },
     desktop::layer_map_for_output,
-    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+    output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::calloop::EventLoop,
     utils::Transform,
 };
@@ -41,11 +41,11 @@ pub fn init_winit(
         },
     );
     let _global = output.create_global::<Lucompositor>(&state.display_handle);
-    let output_scale = state.settings.output_scale();
+    let output_scale = state.settings.output_scale_settings().smithay_scale();
     output.change_current_state(
         Some(mode),
         Some(Transform::Flipped180),
-        Some(Scale::Fractional(output_scale)),
+        Some(output_scale),
         Some((0, 0).into()),
     );
     output.set_preferred(mode);
@@ -103,7 +103,7 @@ pub fn init_winit(
                             renderer,
                             &state.cursor_status,
                             pointer.current_location() - output_geometry.loc.to_f64(),
-                            output_scale,
+                            output.current_scale().fractional_scale(),
                             &state.cursor_buffer,
                         ) {
                             Ok(elements) => elements,

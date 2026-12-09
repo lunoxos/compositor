@@ -38,6 +38,8 @@ impl CompositorHandler for Lucompositor {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        let preferred_scale = self.preferred_scale_for_surface(surface);
+        super::fractional_scale::set_surface_preferred_scale(surface, preferred_scale);
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();
             while let Some(parent) = get_parent(&root) {

@@ -6,6 +6,7 @@ use gio::{
     Settings, SettingsSchema, SettingsSchemaSource,
     prelude::{SettingsExt, SettingsExtManual},
 };
+use smithay::output::Scale;
 use std::{cell::Cell, error::Error, io, rc::Rc};
 
 const SCHEMA_ID: &str = "org.lunox.compositor";
@@ -48,6 +49,34 @@ pub struct PointerSettings {
     pub speed: f64,
     pub accel_profile: PointerAccelProfile,
     pub left_handed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FractionalScalingMode {
+    ScaleDown,
+    ScaleUp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutputScaleSettings {
+    pub enable_fractional_scaling: bool,
+    pub mode: FractionalScalingMode,
+    pub requested_scale: f64,
+    pub effective_scale: f64,
+}
+
+impl OutputScaleSettings {
+    pub fn smithay_scale(self) -> Scale {
+        if self.enable_fractional_scaling {
+            Scale::Fractional(self.effective_scale)
+        } else {
+            Scale::Integer((self.effective_scale.round() as i32).max(1))
+        }
+    }
+
+    pub fn preferred_client_scale(self) -> f64 {
+        self.effective_scale
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,9 +251,26 @@ impl CompositorSettings {
         }
     }
 
+    pub fn output_scale_settings(&self) -> OutputScaleSettings {
+        let enable_fractional_scaling = self.settings.boolean("enable-fractional-scaling");
+        let mode = match self.settings.string("fractional-scaling-mode").as_str() {
+            "scale-up" => FractionalScalingMode::ScaleUp,
+            _ => FractionalScalingMode::ScaleDown,
+        };
+        let raw_scale = self.settings.double("output-scale");
+        let requested_scale = validate_output_scale(raw_scale).unwrap_or(1.0);
+        let effective_scale = resolve_effective_scale(enable_fractional_scaling, requested_scale);
+        OutputScaleSettings {
+            enable_fractional_scaling,
+            mode,
+            requested_scale,
+            effective_scale,
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn output_scale(&self) -> f64 {
-        let scale = self.settings.double("output-scale");
-        validate_output_scale(scale).unwrap_or(1.0)
+        self.output_scale_settings().effective_scale
     }
 
     pub fn fallback_color(&self) -> [f32; 4] {
@@ -233,6 +279,23 @@ impl CompositorSettings {
             [0.0, 0.0, 0.0, 1.0]
         })
     }
+}
+
+fn find_compiled_schema(
+    id: &str,
+    parent: Option<&SettingsSchemaSource>,
+) -> Result<SettingsSchema, Box<dyn Error>> {
+    let source = SettingsSchemaSource::from_directory(
+        env!("LUCOMPOSITOR_SCHEMA_DIR"),
+        parent,
+        false,
+    )?;
+    Ok(source.lookup(id, true).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("GSettings schema {id} was not compiled"),
+        )
+    })?)
 }
 
 /// Prefer the installed schema (the one luconf edits); fall back to the schemas
@@ -245,17 +308,7 @@ fn find_schema(id: &str) -> Result<SettingsSchema, Box<dyn Error>> {
     {
         return Ok(schema);
     }
-    let source = SettingsSchemaSource::from_directory(
-        env!("LUCOMPOSITOR_SCHEMA_DIR"),
-        default_source.as_ref(),
-        false,
-    )?;
-    Ok(source.lookup(id, true).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("GSettings schema {id} was not compiled"),
-        )
-    })?)
+    find_compiled_schema(id, default_source.as_ref())
 }
 
 fn strings(settings: &Settings, key: &str) -> Vec<String> {
@@ -268,6 +321,17 @@ fn is_valid_custom_id(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn resolve_effective_scale(enable_fractional_scaling: bool, requested_scale: f64) -> f64 {
+    if enable_fractional_scaling {
+        requested_scale
+    } else if requested_scale >= 1.0 && (requested_scale - requested_scale.round()).abs() < 1e-6 {
+        requested_scale.round()
+    } else {
+        // Fall back safely to 100% if fractional scaling is disabled on a fractional/<1.0 scale (e.g. 75%).
+        1.0
+    }
 }
 
 fn validate_output_scale(scale: f64) -> Result<f64, io::Error> {
@@ -310,8 +374,9 @@ fn parse_hex_color(value: &str) -> Result<[f32; 4], io::Error> {
 mod tests {
     use super::{
         CUSTOM_KEYBINDING_PATH, CUSTOM_KEYBINDING_SCHEMA_ID, CompositorSettings,
-        KEYBINDINGS_SCHEMA_ID, OutputModeSettings, PointerAccelProfile, SCHEMA_ID, find_schema,
-        is_valid_custom_id, parse_hex_color, validate_output_scale,
+        FractionalScalingMode, KEYBINDINGS_SCHEMA_ID, OutputModeSettings, PointerAccelProfile,
+        SCHEMA_ID, find_compiled_schema, is_valid_custom_id, parse_hex_color,
+        resolve_effective_scale, validate_output_scale,
     };
     use crate::core::keybindings::{Action, Binding};
     use gio::{
@@ -320,19 +385,52 @@ mod tests {
     };
     use smithay::input::keyboard::Keysym;
 
-    /// Settings backed by memory, so tests never touch the user's dconf database.
-    fn memory_settings() -> (CompositorSettings, gio::SettingsBackend) {
+    static GLIB_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct TestSettings {
+        inner: CompositorSettings,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl std::ops::Deref for TestSettings {
+        type Target = CompositorSettings;
+        fn deref(&self) -> &Self::Target {
+            &self.inner
+        }
+    }
+
+    impl std::ops::DerefMut for TestSettings {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            &mut self.inner
+        }
+    }
+
+    fn test_schema(id: &str) -> gio::SettingsSchema {
+        find_compiled_schema(id, None).unwrap()
+    }
+
+    /// Settings backed by memory, serialized across tests so GLib's global MainContext doesn't race.
+    fn memory_settings() -> (TestSettings, gio::SettingsBackend) {
+        let guard = GLIB_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let backend = gio::functions::memory_settings_backend_new();
         let settings = |id: &str, path: Option<&str>| {
-            Settings::new_full(&find_schema(id).unwrap(), Some(&backend), path)
+            Settings::new_full(&test_schema(id), Some(&backend), path)
         };
         let loaded = CompositorSettings::from_settings(
             settings(SCHEMA_ID, None),
             settings(KEYBINDINGS_SCHEMA_ID, None),
-            find_schema(CUSTOM_KEYBINDING_SCHEMA_ID).unwrap(),
+            test_schema(CUSTOM_KEYBINDING_SCHEMA_ID),
             Some(backend.clone()),
         );
-        (loaded, backend)
+        (
+            TestSettings {
+                inner: loaded,
+                _guard: guard,
+            },
+            backend,
+        )
     }
 
     fn pressed(settings: &CompositorSettings, key: Keysym, logo: bool, alt: bool) -> Option<Binding> {
@@ -402,7 +500,7 @@ mod tests {
     fn custom_keybindings_are_read_from_their_own_settings_path() {
         let (mut settings, backend) = memory_settings();
         let custom = Settings::new_full(
-            &find_schema(CUSTOM_KEYBINDING_SCHEMA_ID).unwrap(),
+            &test_schema(CUSTOM_KEYBINDING_SCHEMA_ID),
             Some(&backend),
             Some(&format!("{CUSTOM_KEYBINDING_PATH}browser/")),
         );
@@ -565,10 +663,48 @@ mod tests {
 
     #[test]
     fn validates_output_scale_range() {
+        assert_eq!(validate_output_scale(0.75).unwrap(), 0.75);
         assert_eq!(validate_output_scale(1.0).unwrap(), 1.0);
-        assert_eq!(validate_output_scale(2.5).unwrap(), 2.5);
+        assert_eq!(validate_output_scale(1.25).unwrap(), 1.25);
+        assert_eq!(validate_output_scale(1.5).unwrap(), 1.5);
+        assert_eq!(validate_output_scale(1.75).unwrap(), 1.75);
+        assert_eq!(validate_output_scale(2.0).unwrap(), 2.0);
         assert!(validate_output_scale(0.0).is_err());
         assert!(validate_output_scale(4.5).is_err());
         assert!(validate_output_scale(f64::NAN).is_err());
+    }
+
+    #[test]
+    fn disabling_fractional_scaling_on_fractional_or_75_percent_falls_back_safely_to_default() {
+        assert_eq!(resolve_effective_scale(true, 0.75), 0.75);
+        assert_eq!(resolve_effective_scale(false, 0.75), 1.0);
+        assert_eq!(resolve_effective_scale(false, 1.25), 1.0);
+        assert_eq!(resolve_effective_scale(false, 1.5), 1.0);
+        assert_eq!(resolve_effective_scale(false, 2.0), 2.0);
+
+        let (settings, _) = memory_settings();
+        settings.settings.set_double("output-scale", 0.75).unwrap();
+        assert_eq!(settings.output_scale(), 0.75);
+
+        settings
+            .settings
+            .set_boolean("enable-fractional-scaling", false)
+            .unwrap();
+        let resolved = settings.output_scale_settings();
+        assert!(!resolved.enable_fractional_scaling);
+        assert_eq!(resolved.effective_scale, 1.0);
+        assert!(matches!(
+            resolved.smithay_scale(),
+            smithay::output::Scale::Integer(1)
+        ));
+
+        settings
+            .settings
+            .set_string("fractional-scaling-mode", "scale-up")
+            .unwrap();
+        assert_eq!(
+            settings.output_scale_settings().mode,
+            FractionalScalingMode::ScaleUp
+        );
     }
 }

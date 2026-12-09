@@ -9,7 +9,7 @@ use smithay::{
         renderer::element::memory::MemoryRenderBuffer,
         session::{Session, libseat::LibSeatSession},
     },
-    desktop::{PopupGrab, PopupManager, Space, Window, WindowSurfaceType},
+    desktop::{PopupGrab, PopupManager, Space, Window, WindowSurfaceType, layer_map_for_output},
     input::{
         Seat, SeatState,
         keyboard::{Keycode, XkbConfig},
@@ -27,19 +27,21 @@ use smithay::{
     utils::{Logical, Point, Rectangle},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
+        fractional_scale::FractionalScaleManagerState,
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
         selection::primary_selection::PrimarySelectionState,
         shell::{wlr_layer::WlrLayerShellState, xdg::XdgShellState},
         shm::ShmState,
         socket::ListeningSocketSource,
+        viewporter::ViewporterState,
         xdg_activation::XdgActivationState,
     },
 };
 
 use crate::{
     core::{
-        settings::{CompositorSettings, KeyboardSettings, PointerAccelProfile, PointerSettings},
+        settings::{CompositorSettings, KeyboardSettings, OutputScaleSettings, PointerAccelProfile, PointerSettings},
         window::{FullscreenWindow, MinimizedWindow, TiledWindow},
     },
     compositor::switcher::SwitcherState,
@@ -62,6 +64,8 @@ pub struct Lucompositor {
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub activation_state: XdgActivationState,
+    pub viewporter_state: ViewporterState,
+    pub fractional_scale_manager_state: FractionalScaleManagerState,
     pub layer_shell_state: WlrLayerShellState,
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
@@ -101,6 +105,7 @@ pub struct Lucompositor {
     pub hidden_workspace_fullscreen: HashMap<WlSurface, FullscreenWindow>,
     pub libinput_devices: Vec<LibinputDevice>,
     pub applied_pointer: PointerSettings,
+    pub applied_output_scale: OutputScaleSettings,
 }
 
 fn apply_pointer_settings(device: &mut LibinputDevice, settings: PointerSettings) {
@@ -135,6 +140,8 @@ impl Lucompositor {
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         let activation_state = XdgActivationState::new::<Self>(&dh);
+        let viewporter_state = ViewporterState::new::<Self>(&dh);
+        let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
         let foreign_toplevel_state = ForeignToplevelManagementState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let popups = PopupManager::default();
@@ -153,6 +160,7 @@ impl Lucompositor {
 
         // Notify clients that we have a keyboard; hotplug tracking is future work.
         let pointer_settings = settings.pointer();
+        let output_scale_settings = settings.output_scale_settings();
         let keyboard_settings = settings.keyboard();
         let xkb_config = XkbConfig {
             model: &keyboard_settings.model,
@@ -197,6 +205,8 @@ impl Lucompositor {
             compositor_state,
             xdg_shell_state,
             activation_state,
+            viewporter_state,
+            fractional_scale_manager_state,
             shm_state,
             output_manager_state,
             seat_state,
@@ -232,6 +242,7 @@ impl Lucompositor {
             hidden_workspace_fullscreen: HashMap::new(),
             libinput_devices: Vec::new(),
             applied_pointer: pointer_settings,
+            applied_output_scale: output_scale_settings,
         })
     }
 
@@ -313,6 +324,39 @@ impl Lucompositor {
             apply_pointer_settings(device, desired);
         }
         self.applied_pointer = desired;
+    }
+
+    pub(crate) fn sync_output_scale(&mut self) {
+        let desired = self.settings.output_scale_settings();
+        if desired == self.applied_output_scale {
+            return;
+        }
+        if !desired.enable_fractional_scaling
+            && (desired.requested_scale - desired.effective_scale).abs() > 1e-6
+        {
+            tracing::warn!(
+                requested = desired.requested_scale,
+                fallback = desired.effective_scale,
+                "fractional scaling disabled with non-integer output-scale; falling back to default scale"
+            );
+        }
+
+        let scale = desired.smithay_scale();
+        let preferred = desired.preferred_client_scale();
+        let outputs: Vec<_> = self.space.outputs().cloned().collect();
+        for output in &outputs {
+            output.change_current_state(None, None, Some(scale), None);
+            let mut layer_map = layer_map_for_output(output);
+            layer_map.arrange();
+            for layer in layer_map.layers() {
+                layer.layer_surface().send_configure();
+            }
+            drop(layer_map);
+            self.resize_maximized_windows_for_output(output);
+        }
+
+        self.applied_output_scale = desired;
+        self.update_fractional_scales_for_all_surfaces(preferred);
     }
 
     fn init_wayland_listener(

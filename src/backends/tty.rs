@@ -24,7 +24,7 @@ use smithay::{
         Window,
         space::{SpaceRenderElements, space_render_elements},
     },
-    output::{Mode as WlMode, Output, PhysicalProperties, Scale},
+    output::{Mode as WlMode, Output, PhysicalProperties},
     reexports::{
         calloop::{
             EventLoop,
@@ -171,15 +171,15 @@ pub fn init_tty(
                 )
             })
             .copied()
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!(
-                        "no supported output mode matches {}x{} at {} Hz",
-                        mode_settings.width, mode_settings.height, mode_settings.refresh_rate
-                    ),
-                )
-            })?
+            .unwrap_or_else(|| {
+                tracing::warn!(
+                    width = mode_settings.width,
+                    height = mode_settings.height,
+                    refresh_rate = mode_settings.refresh_rate,
+                    "no supported output mode matches settings; falling back to preferred mode"
+                );
+                preferred_mode
+            })
     };
     let wl_mode = WlMode::from(drm_mode);
     let preferred_wl_mode = WlMode::from(preferred_mode);
@@ -206,7 +206,7 @@ pub fn init_tty(
     output.change_current_state(
         Some(wl_mode),
         None,
-        Some(Scale::Fractional(state.settings.output_scale())),
+        Some(state.settings.output_scale_settings().smithay_scale()),
         Some((0, 0).into()),
     );
 

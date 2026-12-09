@@ -112,6 +112,20 @@
       <range min="0" max="1000"/>
       <summary>Output refresh rate in Hz; 0 uses the preferred mode</summary>
     </key>
+    <key name="enable-fractional-scaling" type="b">
+      <default>true</default>
+      <summary>Enable fractional scaling</summary>
+      <description>Allow fractional display scaling factors such as 0.75, 1.25, 1.5, and 1.75. When disabled, only integer scales are used.</description>
+    </key>
+    <key name="fractional-scaling-mode" type="s">
+      <choices>
+        <choice value='scale-down'/>
+        <choice value='scale-up'/>
+      </choices>
+      <default>'scale-down'</default>
+      <summary>Fractional scaling mode</summary>
+      <description>How non-fractional content is scaled: scale content down or scale content up.</description>
+    </key>
     <key name="output-scale" type="d">
       <default>1.0</default>
       <range min="0.5" max="4.0"/>
