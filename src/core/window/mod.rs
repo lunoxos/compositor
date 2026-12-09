@@ -28,6 +28,19 @@ pub struct MinimizedWindow {
     pub location: Point<i32, Logical>,
 }
 
+pub const WORKSPACE_COUNT: usize = 9;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileSide {
+    Left,
+    Right,
+}
+
+pub struct TiledWindow {
+    pub side: TileSide,
+    pub restore_geometry: Rectangle<i32, Logical>,
+}
+
 pub struct FullscreenWindow {
     pub window: Window,
     pub output: Output,
@@ -44,6 +57,19 @@ impl Lucompositor {
     pub(crate) fn demote_window_mru(&mut self, wl_surface: &WlSurface) {
         self.window_mru.retain(|surface| surface != wl_surface);
         self.window_mru.push(wl_surface.clone());
+    }
+
+    pub(crate) fn has_window(&self, wl_surface: &WlSurface) -> bool {
+        self.window_for_surface(wl_surface).is_some()
+            || self.minimized_windows.contains_key(wl_surface)
+            || self.hidden_workspace_windows.contains_key(wl_surface)
+    }
+
+    pub(crate) fn window_workspace(&self, wl_surface: &WlSurface) -> usize {
+        *self
+            .window_workspaces
+            .get(wl_surface)
+            .unwrap_or(&self.active_workspace)
     }
 
     pub(crate) fn window_for_surface(&self, wl_surface: &WlSurface) -> Option<Window> {
@@ -221,6 +247,8 @@ impl Lucompositor {
             }
         };
         self.space.map_element(window.clone(), location, false);
+        self.window_workspaces
+            .insert(wl_surface.clone(), self.active_workspace);
         self.record_window_mru(&wl_surface);
         // The window's size is unknown until its first buffer: it is placed then.
         self.pending_placement.insert(wl_surface);
@@ -250,8 +278,9 @@ impl Lucompositor {
             return;
         }
         self.pending_placement.remove(surface);
-        // Maximized and fullscreen windows already have their position.
+        // Maximized, tiled, and fullscreen windows already have their position.
         if self.maximized_windows.contains_key(surface)
+            || self.tiled_windows.contains_key(surface)
             || self.fullscreen_windows.contains_key(surface)
         {
             return;
@@ -320,14 +349,21 @@ impl Lucompositor {
             return;
         };
 
+        let tile_restore = self
+            .tiled_windows
+            .remove(&wl_surface)
+            .map(|tiled| tiled.restore_geometry);
         self.maximized_windows
             .entry(wl_surface)
-            .or_insert_with(|| Rectangle::new(location, window.geometry().size));
+            .or_insert_with(|| {
+                tile_restore.unwrap_or_else(|| Rectangle::new(location, window.geometry().size))
+            });
 
         surface.with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::Maximized);
             state.size = Some(output_geometry.size);
         });
+        set_tiled_states(surface, None);
         surface.send_pending_configure();
         self.space
             .map_element(window.clone(), output_geometry.loc, true);
@@ -348,6 +384,7 @@ impl Lucompositor {
             state.states.unset(xdg_toplevel::State::Maximized);
             state.size = restore_size;
         });
+        set_tiled_states(surface, None);
         surface.send_pending_configure();
 
         let window = self.window_for_surface(wl_surface)?;
@@ -369,6 +406,122 @@ impl Lucompositor {
         self.sync_attached_children_positions(&window);
         self.raise_with_attached(&window);
         Some(location)
+    }
+
+    pub(crate) fn tile_window(&mut self, surface: &ToplevelSurface, side: TileSide) {
+        let wl_surface = surface.wl_surface().clone();
+        if self.fullscreen_windows.contains_key(&wl_surface) {
+            self.leave_fullscreen(surface);
+        }
+        if self
+            .tiled_windows
+            .get(&wl_surface)
+            .is_some_and(|tiled| tiled.side == side)
+        {
+            self.restore_tiled_window(surface, None);
+            return;
+        }
+        let Some(window) = self.window_for_surface(&wl_surface) else {
+            return;
+        };
+        let Some(location) = self.space.element_location(&window) else {
+            return;
+        };
+        let Some(usable_geometry) = self
+            .output_for_window(&window)
+            .and_then(|output| self.usable_geometry_for_output(&output))
+        else {
+            return;
+        };
+
+        let restore_geometry = self
+            .tiled_windows
+            .remove(&wl_surface)
+            .map(|tiled| tiled.restore_geometry)
+            .or_else(|| self.maximized_windows.remove(&wl_surface))
+            .unwrap_or_else(|| Rectangle::new(location, window.geometry().size));
+
+        let tile_rect = tile_geometry(usable_geometry, side);
+        self.tiled_windows.insert(
+            wl_surface,
+            TiledWindow {
+                side,
+                restore_geometry,
+            },
+        );
+
+        surface.with_pending_state(|state| {
+            state.states.unset(xdg_toplevel::State::Maximized);
+            state.size = Some(tile_rect.size);
+        });
+        set_tiled_states(surface, Some(side));
+        surface.send_pending_configure();
+        self.space.map_element(window.clone(), tile_rect.loc, true);
+        self.sync_attached_children_positions(&window);
+        self.raise_with_attached(&window);
+    }
+
+    pub(crate) fn restore_tiled_window(
+        &mut self,
+        surface: &ToplevelSurface,
+        pointer_location: Option<Point<f64, Logical>>,
+    ) -> Option<Point<i32, Logical>> {
+        let wl_surface = surface.wl_surface();
+        let tiled = self.tiled_windows.remove(wl_surface);
+        let restore_geometry = tiled.map(|t| t.restore_geometry);
+        let restore_size = restore_geometry.as_ref().map(|geometry| geometry.size);
+
+        surface.with_pending_state(|state| {
+            state.size = restore_size;
+        });
+        set_tiled_states(surface, None);
+        surface.send_pending_configure();
+
+        let window = self.window_for_surface(wl_surface)?;
+        let geometry = restore_geometry?;
+        let location = if let Some(pointer) = pointer_location {
+            let tiled_location = self.space.element_location(&window)?;
+            let tiled_width = window.geometry().size.w;
+            maximized_drag_restore_location(pointer, tiled_location, tiled_width, geometry)
+        } else {
+            geometry.loc
+        };
+
+        self.space.map_element(window.clone(), location, true);
+        self.sync_attached_children_positions(&window);
+        self.raise_with_attached(&window);
+        Some(location)
+    }
+
+    pub(crate) fn snap_window_to_edge(
+        &mut self,
+        window: &Window,
+        pointer_location: Point<f64, Logical>,
+    ) {
+        let Some(toplevel) = window.toplevel().cloned() else {
+            return;
+        };
+        let Some(output) = self
+            .space
+            .output_under(pointer_location)
+            .next()
+            .cloned()
+            .or_else(|| self.output_for_window(window))
+        else {
+            return;
+        };
+        let Some(area) = self.usable_geometry_for_output(&output) else {
+            return;
+        };
+
+        const EDGE_SNAP_THRESHOLD: f64 = 16.0;
+        if pointer_location.y <= area.loc.y as f64 + EDGE_SNAP_THRESHOLD {
+            self.maximize_window(&toplevel);
+        } else if pointer_location.x <= area.loc.x as f64 + EDGE_SNAP_THRESHOLD {
+            self.tile_window(&toplevel, TileSide::Left);
+        } else if pointer_location.x >= (area.loc.x + area.size.w) as f64 - EDGE_SNAP_THRESHOLD {
+            self.tile_window(&toplevel, TileSide::Right);
+        }
     }
 
     pub(crate) fn fullscreen_window(
@@ -416,6 +569,10 @@ impl Lucompositor {
             }
         }
 
+        let tile_restore = self
+            .tiled_windows
+            .remove(&wl_surface)
+            .map(|tiled| tiled.restore_geometry);
         let existing = self.fullscreen_windows.remove(&wl_surface);
         let was_maximized = existing
             .as_ref()
@@ -423,6 +580,7 @@ impl Lucompositor {
             .unwrap_or_else(|| self.maximized_windows.contains_key(&wl_surface));
         let restore_geometry = existing
             .map(|fullscreen| fullscreen.restore_geometry)
+            .or(tile_restore)
             .unwrap_or_else(|| Rectangle::new(location, window.geometry().size));
         let client_output = self
             .display_handle
@@ -436,6 +594,7 @@ impl Lucompositor {
             state.size = Some(output_geometry.size);
             state.fullscreen_output = client_output;
         });
+        set_tiled_states(surface, None);
         surface.send_pending_configure();
         self.space.map_element(window.clone(), output_geometry.loc, true);
         self.fullscreen_windows.insert(
@@ -634,6 +793,11 @@ impl Lucompositor {
     }
 
     pub(crate) fn activate_window(&mut self, wl_surface: &WlSurface) {
+        let target_workspace = self.window_workspace(wl_surface);
+        if target_workspace != self.active_workspace {
+            self.switch_workspace(target_workspace);
+        }
+
         if self.minimized_windows.contains_key(wl_surface) {
             self.restore_window(wl_surface);
             return;
@@ -657,7 +821,8 @@ impl Lucompositor {
     }
 
     pub(crate) fn destroy_window(&mut self, wl_surface: &WlSurface) {
-        let parent_surface = if self.settings.attach_modal_dialogs() {
+        let was_active_window = self.window_for_surface(wl_surface).is_some();
+        let parent_surface = if was_active_window && self.settings.attach_modal_dialogs() {
             self.window_for_surface(wl_surface)
                 .and_then(|window| self.parent_window(&window))
                 .and_then(|parent| parent.toplevel().map(|t| t.wl_surface().clone()))
@@ -669,19 +834,25 @@ impl Lucompositor {
         }
         self.pending_placement.remove(wl_surface);
         self.maximized_windows.remove(wl_surface);
+        self.tiled_windows.remove(wl_surface);
         self.minimized_windows.remove(wl_surface);
         self.fullscreen_windows.remove(wl_surface);
+        self.hidden_workspace_windows.remove(wl_surface);
+        self.hidden_workspace_fullscreen.remove(wl_surface);
+        self.window_workspaces.remove(wl_surface);
         self.window_parents.remove(wl_surface);
         self.window_mru.retain(|surface| surface != wl_surface);
         self.switcher_remove_surface(wl_surface);
         self.foreign_toplevel_state.remove_toplevel(wl_surface);
 
-        if let Some(parent_surface) = parent_surface
-            && self.window_for_surface(&parent_surface).is_some()
-        {
-            self.activate_window(&parent_surface);
-        } else {
-            self.focus_topmost_window();
+        if was_active_window {
+            if let Some(parent_surface) = parent_surface
+                && self.window_for_surface(&parent_surface).is_some()
+            {
+                self.activate_window(&parent_surface);
+            } else {
+                self.focus_topmost_window();
+            }
         }
     }
 
@@ -700,6 +871,174 @@ impl Lucompositor {
             if let Some(keyboard) = self.seat.get_keyboard() {
                 keyboard.set_focus(self, Option::<WlSurface>::None, serial);
             }
+            self.sync_foreign_activated(None);
+        }
+    }
+
+    pub(crate) fn step_workspace(&mut self, delta: isize) {
+        let target = (self.active_workspace as isize + delta)
+            .rem_euclid(WORKSPACE_COUNT as isize) as usize;
+        self.switch_workspace(target);
+    }
+
+    pub(crate) fn switch_workspace(&mut self, target: usize) {
+        if target >= WORKSPACE_COUNT || target == self.active_workspace {
+            return;
+        }
+        self.cancel_window_switcher();
+
+        let active_windows: Vec<_> = self.space.elements().cloned().collect();
+        for window in active_windows {
+            let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone()) else {
+                continue;
+            };
+            let location = self.space.element_location(&window).unwrap_or_default();
+            if let Some(fullscreen) = self.fullscreen_windows.remove(&surface) {
+                self.hidden_workspace_fullscreen
+                    .insert(surface.clone(), fullscreen);
+            }
+            self.space.unmap_elem(&window);
+            self.window_workspaces
+                .entry(surface.clone())
+                .or_insert(self.active_workspace);
+            self.hidden_workspace_windows
+                .insert(surface, MinimizedWindow { window, location });
+        }
+
+        self.active_workspace = target;
+
+        let mut to_restore: Vec<WlSurface> = self
+            .hidden_workspace_windows
+            .keys()
+            .filter(|surface| self.window_workspace(surface) == target)
+            .cloned()
+            .collect();
+        // Restore oldest first so the most-recently-used window lands on top.
+        to_restore.sort_by_key(|surface| {
+            std::cmp::Reverse(
+                self.window_mru
+                    .iter()
+                    .position(|mru| mru == surface)
+                    .unwrap_or(usize::MAX),
+            )
+        });
+
+        for surface in to_restore {
+            let Some(hidden) = self.hidden_workspace_windows.remove(&surface) else {
+                continue;
+            };
+            self.space
+                .map_element(hidden.window.clone(), hidden.location, false);
+            if let Some(fullscreen) = self.hidden_workspace_fullscreen.remove(&surface) {
+                self.fullscreen_windows.insert(surface, fullscreen);
+            } else {
+                self.reapply_snap_geometry_for_window(&hidden.window);
+            }
+        }
+
+        if let Some(pointer) = self.seat.get_pointer() {
+            let location = pointer.current_location();
+            let focus = self.surface_under(location);
+            let serial = SERIAL_COUNTER.next_serial();
+            let time = InputTime::now();
+            pointer.motion(
+                self,
+                focus,
+                &MotionEvent {
+                    location,
+                    serial,
+                    time,
+                },
+            );
+            pointer.frame(self);
+        }
+
+        self.focus_topmost_window();
+    }
+
+    pub(crate) fn move_window_to_workspace(&mut self, wl_surface: &WlSurface, target: usize) {
+        if target >= WORKSPACE_COUNT {
+            return;
+        }
+        let surfaces = if self.settings.attach_modal_dialogs()
+            && let Some(window) = self.window_for_surface(wl_surface)
+        {
+            let root = self.root_parent_window(&window);
+            let mut list = vec![root.clone()];
+            list.extend(self.attached_descendants(&root));
+            list.into_iter()
+                .filter_map(|w| w.toplevel().map(|t| t.wl_surface().clone()))
+                .collect::<Vec<_>>()
+        } else {
+            vec![wl_surface.clone()]
+        };
+
+        for surface in &surfaces {
+            self.window_workspaces.insert(surface.clone(), target);
+        }
+
+        if target == self.active_workspace {
+            return;
+        }
+
+        for surface in surfaces {
+            if let Some(fullscreen) = self.fullscreen_windows.remove(&surface) {
+                self.hidden_workspace_fullscreen
+                    .insert(surface.clone(), fullscreen);
+            }
+            if let Some(window) = self.window_for_surface(&surface) {
+                let location = self.space.element_location(&window).unwrap_or_default();
+                self.space.unmap_elem(&window);
+                self.hidden_workspace_windows
+                    .insert(surface, MinimizedWindow { window, location });
+            }
+        }
+
+        if let Some(pointer) = self.seat.get_pointer() {
+            let location = pointer.current_location();
+            let focus = self.surface_under(location);
+            let serial = SERIAL_COUNTER.next_serial();
+            let time = InputTime::now();
+            pointer.motion(
+                self,
+                focus,
+                &MotionEvent {
+                    location,
+                    serial,
+                    time,
+                },
+            );
+            pointer.frame(self);
+        }
+
+        self.focus_topmost_window();
+    }
+
+    fn reapply_snap_geometry_for_window(&mut self, window: &Window) {
+        let Some(toplevel) = window.toplevel().cloned() else {
+            return;
+        };
+        let surface = toplevel.wl_surface().clone();
+        let Some(output) = self.output_for_window(window) else {
+            return;
+        };
+        let Some(output_geometry) = self.usable_geometry_for_output(&output) else {
+            return;
+        };
+        if self.maximized_windows.contains_key(&surface) {
+            toplevel.with_pending_state(|pending| {
+                pending.size = Some(output_geometry.size);
+            });
+            toplevel.send_pending_configure();
+            self.space
+                .map_element(window.clone(), output_geometry.loc, false);
+        } else if let Some(side) = self.tiled_windows.get(&surface).map(|tiled| tiled.side) {
+            let tile_rect = tile_geometry(output_geometry, side);
+            toplevel.with_pending_state(|pending| {
+                pending.size = Some(tile_rect.size);
+            });
+            toplevel.send_pending_configure();
+            self.space.map_element(window.clone(), tile_rect.loc, false);
         }
     }
 
@@ -792,19 +1131,24 @@ impl Lucompositor {
         };
         let windows: Vec<_> = self.space.elements().cloned().collect();
         for window in windows {
-            let Some(toplevel) = window.toplevel() else {
+            let Some(toplevel) = window.toplevel().cloned() else {
                 continue;
             };
             let surface = toplevel.wl_surface().clone();
-            if !self.maximized_windows.contains_key(&surface) {
-                continue;
+            if self.maximized_windows.contains_key(&surface) {
+                toplevel.with_pending_state(|pending| {
+                    pending.size = Some(output_geometry.size);
+                });
+                toplevel.send_pending_configure();
+                self.space.map_element(window, output_geometry.loc, true);
+            } else if let Some(side) = self.tiled_windows.get(&surface).map(|tiled| tiled.side) {
+                let tile_rect = tile_geometry(output_geometry, side);
+                toplevel.with_pending_state(|pending| {
+                    pending.size = Some(tile_rect.size);
+                });
+                toplevel.send_pending_configure();
+                self.space.map_element(window, tile_rect.loc, true);
             }
-
-            toplevel.with_pending_state(|pending| {
-                pending.size = Some(output_geometry.size);
-            });
-            toplevel.send_pending_configure();
-            self.space.map_element(window, output_geometry.loc, true);
         }
     }
 
@@ -821,6 +1165,40 @@ impl Lucompositor {
         space.map_output(output, output_geometry.loc);
         space.map_element(fullscreen.window.clone(), output_geometry.loc, false);
         Some(space)
+    }
+}
+
+fn set_tiled_states(surface: &ToplevelSurface, side: Option<TileSide>) {
+    surface.with_pending_state(|state| match side {
+        Some(TileSide::Left) => {
+            state.states.set(xdg_toplevel::State::TiledLeft);
+            state.states.unset(xdg_toplevel::State::TiledRight);
+            state.states.set(xdg_toplevel::State::TiledTop);
+            state.states.set(xdg_toplevel::State::TiledBottom);
+        }
+        Some(TileSide::Right) => {
+            state.states.unset(xdg_toplevel::State::TiledLeft);
+            state.states.set(xdg_toplevel::State::TiledRight);
+            state.states.set(xdg_toplevel::State::TiledTop);
+            state.states.set(xdg_toplevel::State::TiledBottom);
+        }
+        None => {
+            state.states.unset(xdg_toplevel::State::TiledLeft);
+            state.states.unset(xdg_toplevel::State::TiledRight);
+            state.states.unset(xdg_toplevel::State::TiledTop);
+            state.states.unset(xdg_toplevel::State::TiledBottom);
+        }
+    });
+}
+
+pub fn tile_geometry(area: Rectangle<i32, Logical>, side: TileSide) -> Rectangle<i32, Logical> {
+    let left_width = area.size.w / 2;
+    match side {
+        TileSide::Left => Rectangle::new(area.loc, Size::from((left_width, area.size.h))),
+        TileSide::Right => Rectangle::new(
+            Point::from((area.loc.x + left_width, area.loc.y)),
+            Size::from((area.size.w - left_width, area.size.h)),
+        ),
     }
 }
 
@@ -850,7 +1228,7 @@ fn maximized_drag_restore_location(
 
 #[cfg(test)]
 mod tests {
-    use super::{maximized_drag_restore_location, window_center};
+    use super::{TileSide, maximized_drag_restore_location, tile_geometry, window_center};
     use smithay::utils::{Point, Rectangle};
 
     #[test]
@@ -881,5 +1259,16 @@ mod tests {
             restore_geometry,
         );
         assert_eq!(location, Point::from((120, 30)));
+    }
+
+    #[test]
+    fn splits_odd_width_area_cleanly_for_left_and_right_tiling() {
+        let area = Rectangle::new((0, 48).into(), (1365, 720).into());
+        let left = tile_geometry(area, TileSide::Left);
+        let right = tile_geometry(area, TileSide::Right);
+
+        assert_eq!(left, Rectangle::new((0, 48).into(), (682, 720).into()));
+        assert_eq!(right, Rectangle::new((682, 48).into(), (683, 720).into()));
+        assert_eq!(left.size.w + right.size.w, area.size.w);
     }
 }

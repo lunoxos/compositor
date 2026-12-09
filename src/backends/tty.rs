@@ -14,6 +14,7 @@ use smithay::{
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
         },
         egl::{EGLContext, EGLDisplay, context::ContextPriority},
+        input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{element::surface::WaylandSurfaceRenderElement, gles::GlesRenderer},
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
@@ -270,9 +271,14 @@ pub fn init_tty(
         .udev_assign_seat(&seat)
         .map_err(|_| io::Error::other(format!("libinput failed to assign seat {seat}")))?;
     let input_backend = LibinputInputBackend::new(libinput.clone());
-    event_loop
-        .handle()
-        .insert_source(input_backend, |event, _, state| state.process_input_event(event))?;
+    event_loop.handle().insert_source(input_backend, |event, _, state| {
+        match &event {
+            InputEvent::DeviceAdded { device } => state.register_libinput_device(device.clone()),
+            InputEvent::DeviceRemoved { device } => state.unregister_libinput_device(device),
+            _ => {}
+        }
+        state.process_input_event(event);
+    })?;
 
     let session_runtime = runtime.clone();
     event_loop.handle().insert_source(

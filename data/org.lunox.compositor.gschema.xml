@@ -28,6 +28,11 @@
       <summary>Attach dialog windows to the parent window</summary>
       <description>Attach dialog windows with a parent to that window so they move, raise, and minimize together.</description>
     </key>
+    <key name="edge-snapping" type="b">
+      <default>true</default>
+      <summary>Snap dragged windows to screen edges</summary>
+      <description>Snap a dragged window to the left or right half, or maximize it at the top edge.</description>
+    </key>
     <key name="allow-vt-switching" type="b">
       <default>true</default>
       <summary>Allow switching virtual terminals</summary>
@@ -62,6 +67,31 @@
       <default>25</default>
       <range min="1" max="100"/>
       <summary>Keyboard repeat rate in characters per second</summary>
+    </key>
+    <key name="tap-to-click" type="b">
+      <default>true</default>
+      <summary>Enable tap-to-click on touchpads</summary>
+    </key>
+    <key name="natural-scroll" type="b">
+      <default>false</default>
+      <summary>Enable natural scrolling on pointing devices</summary>
+    </key>
+    <key name="pointer-speed" type="d">
+      <default>0.0</default>
+      <range min="-1.0" max="1.0"/>
+      <summary>Pointer acceleration speed (-1.0 to 1.0)</summary>
+    </key>
+    <key name="pointer-accel-profile" type="s">
+      <choices>
+        <choice value='adaptive'/>
+        <choice value='flat'/>
+      </choices>
+      <default>'adaptive'</default>
+      <summary>Pointer acceleration profile</summary>
+    </key>
+    <key name="left-handed-pointer" type="b">
+      <default>false</default>
+      <summary>Swap left and right mouse buttons</summary>
     </key>
     <key name="fallback-color" type="s">
       <default>'#000000'</default>

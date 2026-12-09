@@ -2,6 +2,7 @@ pub mod clipboard;
 pub mod compositor;
 pub mod foreign_toplevel;
 pub mod layer_shell;
+pub mod xdg_activation;
 pub mod xdg_shell;
 
 use std::{fs::File, io::Write, os::fd::OwnedFd};

@@ -36,6 +36,21 @@ pub struct KeyboardSettings {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerAccelProfile {
+    Adaptive,
+    Flat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointerSettings {
+    pub tap_to_click: bool,
+    pub natural_scroll: bool,
+    pub speed: f64,
+    pub accel_profile: PointerAccelProfile,
+    pub left_handed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputModeSettings {
     pub width: u32,
     pub height: u32,
@@ -158,6 +173,10 @@ impl CompositorSettings {
         self.settings.boolean("attach-modal-dialogs")
     }
 
+    pub fn edge_snapping(&self) -> bool {
+        self.settings.boolean("edge-snapping")
+    }
+
     pub fn allow_vt_switching(&self) -> bool {
         self.settings.boolean("allow-vt-switching")
     }
@@ -172,6 +191,26 @@ impl CompositorSettings {
             options: (!options.is_empty()).then(|| options.to_string()),
             repeat_delay: self.settings.uint("keyboard-repeat-delay").clamp(100, 2000) as i32,
             repeat_rate: self.settings.uint("keyboard-repeat-rate").clamp(1, 100) as i32,
+        }
+    }
+
+    pub fn pointer(&self) -> PointerSettings {
+        let raw_speed = self.settings.double("pointer-speed");
+        let speed = if raw_speed.is_finite() {
+            raw_speed.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let accel_profile = match self.settings.string("pointer-accel-profile").as_str() {
+            "flat" => PointerAccelProfile::Flat,
+            _ => PointerAccelProfile::Adaptive,
+        };
+        PointerSettings {
+            tap_to_click: self.settings.boolean("tap-to-click"),
+            natural_scroll: self.settings.boolean("natural-scroll"),
+            speed,
+            accel_profile,
+            left_handed: self.settings.boolean("left-handed-pointer"),
         }
     }
 
@@ -271,8 +310,8 @@ fn parse_hex_color(value: &str) -> Result<[f32; 4], io::Error> {
 mod tests {
     use super::{
         CUSTOM_KEYBINDING_PATH, CUSTOM_KEYBINDING_SCHEMA_ID, CompositorSettings,
-        KEYBINDINGS_SCHEMA_ID, OutputModeSettings, SCHEMA_ID, find_schema, is_valid_custom_id,
-        parse_hex_color, validate_output_scale,
+        KEYBINDINGS_SCHEMA_ID, OutputModeSettings, PointerAccelProfile, SCHEMA_ID, find_schema,
+        is_valid_custom_id, parse_hex_color, validate_output_scale,
     };
     use crate::core::keybindings::{Action, Binding};
     use gio::{
@@ -456,6 +495,39 @@ mod tests {
         assert_eq!(updated.options.as_deref(), Some("grp:alt_shift_toggle"));
         assert_eq!(updated.repeat_delay, 350);
         assert_eq!(updated.repeat_rate, 40);
+    }
+
+    #[test]
+    fn edge_snapping_and_pointer_settings_follow_schema_values() {
+        let (settings, _) = memory_settings();
+        assert!(settings.edge_snapping());
+        let defaults = settings.pointer();
+        assert!(defaults.tap_to_click);
+        assert!(!defaults.natural_scroll);
+        assert_eq!(defaults.speed, 0.0);
+        assert_eq!(defaults.accel_profile, PointerAccelProfile::Adaptive);
+        assert!(!defaults.left_handed);
+
+        settings.settings.set_boolean("edge-snapping", false).unwrap();
+        settings.settings.set_boolean("tap-to-click", false).unwrap();
+        settings.settings.set_boolean("natural-scroll", true).unwrap();
+        settings.settings.set_double("pointer-speed", 0.5).unwrap();
+        settings
+            .settings
+            .set_string("pointer-accel-profile", "flat")
+            .unwrap();
+        settings
+            .settings
+            .set_boolean("left-handed-pointer", true)
+            .unwrap();
+
+        assert!(!settings.edge_snapping());
+        let updated = settings.pointer();
+        assert!(!updated.tap_to_click);
+        assert!(updated.natural_scroll);
+        assert_eq!(updated.speed, 0.5);
+        assert_eq!(updated.accel_profile, PointerAccelProfile::Flat);
+        assert!(updated.left_handed);
     }
 
     #[test]

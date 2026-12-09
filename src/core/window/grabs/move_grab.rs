@@ -58,6 +58,15 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
             {
                 self.initial_window_location = location;
             }
+        } else if data.tiled_windows.contains_key(toplevel.wl_surface()) {
+            if !data.settings.unmaximize_on_drag() {
+                return;
+            }
+            if let Some(location) =
+                data.restore_tiled_window(toplevel, Some(self.start_data.location))
+            {
+                self.initial_window_location = location;
+            }
         }
 
         let old_location = data.space.element_location(&self.window);
@@ -95,8 +104,12 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
         const BTN_LEFT: u32 = 0x110;
 
         if !handle.current_pressed().contains(&BTN_LEFT) {
+            let release_location = handle.current_location();
             // No more buttons are pressed, release the grab.
             handle.unset_grab(self, data, event.serial, event.time, true);
+            if self.started && data.settings.edge_snapping() {
+                data.snap_window_to_edge(&self.window, release_location);
+            }
         }
     }
 

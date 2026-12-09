@@ -47,6 +47,30 @@ impl Shortcut {
 
 /// Things the compositor can do on a key press. Each has a key in the
 /// `org.lunox.compositor.keybindings` schema, holding a list of shortcuts.
+const SWITCH_WORKSPACE_KEYS: [&str; 9] = [
+    "switch-workspace-1",
+    "switch-workspace-2",
+    "switch-workspace-3",
+    "switch-workspace-4",
+    "switch-workspace-5",
+    "switch-workspace-6",
+    "switch-workspace-7",
+    "switch-workspace-8",
+    "switch-workspace-9",
+];
+
+const MOVE_TO_WORKSPACE_KEYS: [&str; 9] = [
+    "move-to-workspace-1",
+    "move-to-workspace-2",
+    "move-to-workspace-3",
+    "move-to-workspace-4",
+    "move-to-workspace-5",
+    "move-to-workspace-6",
+    "move-to-workspace-7",
+    "move-to-workspace-8",
+    "move-to-workspace-9",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Terminal,
@@ -56,13 +80,19 @@ pub(crate) enum Action {
     MinimizeWindow,
     MaximizeWindow,
     FullscreenWindow,
+    TileLeft,
+    TileRight,
     SwitchWindows,
     SwitchWindowsBackward,
     SwitchKeyboardLayout,
+    SwitchWorkspacePrev,
+    SwitchWorkspaceNext,
+    SwitchWorkspace(u8),
+    MoveToWorkspace(u8),
 }
 
 impl Action {
-    pub(crate) const ALL: [Action; 10] = [
+    pub(crate) const ALL: [Action; 32] = [
         Action::Terminal,
         Action::Rebuild,
         Action::Quit,
@@ -70,9 +100,31 @@ impl Action {
         Action::MinimizeWindow,
         Action::MaximizeWindow,
         Action::FullscreenWindow,
+        Action::TileLeft,
+        Action::TileRight,
         Action::SwitchWindows,
         Action::SwitchWindowsBackward,
         Action::SwitchKeyboardLayout,
+        Action::SwitchWorkspacePrev,
+        Action::SwitchWorkspaceNext,
+        Action::SwitchWorkspace(0),
+        Action::SwitchWorkspace(1),
+        Action::SwitchWorkspace(2),
+        Action::SwitchWorkspace(3),
+        Action::SwitchWorkspace(4),
+        Action::SwitchWorkspace(5),
+        Action::SwitchWorkspace(6),
+        Action::SwitchWorkspace(7),
+        Action::SwitchWorkspace(8),
+        Action::MoveToWorkspace(0),
+        Action::MoveToWorkspace(1),
+        Action::MoveToWorkspace(2),
+        Action::MoveToWorkspace(3),
+        Action::MoveToWorkspace(4),
+        Action::MoveToWorkspace(5),
+        Action::MoveToWorkspace(6),
+        Action::MoveToWorkspace(7),
+        Action::MoveToWorkspace(8),
     ];
 
     /// The schema key holding this action's shortcuts.
@@ -85,9 +137,15 @@ impl Action {
             Action::MinimizeWindow => "minimize-window",
             Action::MaximizeWindow => "maximize-window",
             Action::FullscreenWindow => "fullscreen-window",
+            Action::TileLeft => "tile-left",
+            Action::TileRight => "tile-right",
             Action::SwitchWindows => "switch-windows",
             Action::SwitchWindowsBackward => "switch-windows-backward",
             Action::SwitchKeyboardLayout => "switch-keyboard-layout",
+            Action::SwitchWorkspacePrev => "switch-workspace-prev",
+            Action::SwitchWorkspaceNext => "switch-workspace-next",
+            Action::SwitchWorkspace(index) => SWITCH_WORKSPACE_KEYS[index as usize],
+            Action::MoveToWorkspace(index) => MOVE_TO_WORKSPACE_KEYS[index as usize],
         }
     }
 }
@@ -386,6 +444,31 @@ mod tests {
         assert_eq!(
             table.find(Keysym::ISO_Left_Tab, false, false, true, true),
             Some(&Binding::Action(Action::SwitchWindowsBackward))
+        );
+    }
+
+    #[test]
+    fn tiling_and_workspace_shortcuts_parse_cleanly() {
+        let table = Keybindings::build(
+            &[
+                (Action::TileLeft, strings(&["<Super>Left"])),
+                (Action::MoveToWorkspace(0), strings(&["<Super><Shift>1"])),
+                (Action::SwitchWorkspaceNext, strings(&["<Super><Ctrl>Right"])),
+            ],
+            &[],
+        );
+
+        assert_eq!(
+            table.find(Keysym::Left, true, false, false, false),
+            Some(&Binding::Action(Action::TileLeft))
+        );
+        assert_eq!(
+            table.find(Keysym::_1, true, false, false, true),
+            Some(&Binding::Action(Action::MoveToWorkspace(0)))
+        );
+        assert_eq!(
+            table.find(Keysym::Right, true, true, false, false),
+            Some(&Binding::Action(Action::SwitchWorkspaceNext))
         );
     }
 }

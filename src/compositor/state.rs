@@ -17,6 +17,7 @@ use smithay::{
     },
     reexports::{
         calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction, generic::Generic},
+        input::{AccelProfile, Device as LibinputDevice},
         wayland_server::{
             Display, DisplayHandle,
             backend::{ClientData, ClientId, DisconnectReason},
@@ -32,13 +33,14 @@ use smithay::{
         shell::{wlr_layer::WlrLayerShellState, xdg::XdgShellState},
         shm::ShmState,
         socket::ListeningSocketSource,
+        xdg_activation::XdgActivationState,
     },
 };
 
 use crate::{
     core::{
-        settings::{CompositorSettings, KeyboardSettings},
-        window::{FullscreenWindow, MinimizedWindow},
+        settings::{CompositorSettings, KeyboardSettings, PointerAccelProfile, PointerSettings},
+        window::{FullscreenWindow, MinimizedWindow, TiledWindow},
     },
     compositor::switcher::SwitcherState,
     frames::cursor::default_pointer_buffer,
@@ -59,6 +61,7 @@ pub struct Lucompositor {
     // Smithay State
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    pub activation_state: XdgActivationState,
     pub layer_shell_state: WlrLayerShellState,
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
@@ -77,6 +80,7 @@ pub struct Lucompositor {
     /// Windows cascaded so far; picks the next cascade position.
     pub cascade_index: usize,
     pub maximized_windows: HashMap<WlSurface, Rectangle<i32, Logical>>,
+    pub tiled_windows: HashMap<WlSurface, TiledWindow>,
     pub minimized_windows: HashMap<WlSurface, MinimizedWindow>,
     pub fullscreen_windows: HashMap<WlSurface, FullscreenWindow>,
     pub window_parents: HashMap<WlSurface, Option<WlSurface>>,
@@ -91,6 +95,30 @@ pub struct Lucompositor {
     pub(crate) switcher: SwitcherState,
     pub session: Option<LibSeatSession>,
     pub applied_keyboard: KeyboardSettings,
+    pub active_workspace: usize,
+    pub window_workspaces: HashMap<WlSurface, usize>,
+    pub hidden_workspace_windows: HashMap<WlSurface, MinimizedWindow>,
+    pub hidden_workspace_fullscreen: HashMap<WlSurface, FullscreenWindow>,
+    pub libinput_devices: Vec<LibinputDevice>,
+    pub applied_pointer: PointerSettings,
+}
+
+fn apply_pointer_settings(device: &mut LibinputDevice, settings: PointerSettings) {
+    if device.config_tap_finger_count() > 0 {
+        let _ = device.config_tap_set_enabled(settings.tap_to_click);
+    }
+    if device.config_scroll_has_natural_scroll() {
+        let _ = device.config_scroll_set_natural_scroll_enabled(settings.natural_scroll);
+    }
+    if device.config_accel_is_available() {
+        let profile = match settings.accel_profile {
+            PointerAccelProfile::Adaptive => AccelProfile::Adaptive,
+            PointerAccelProfile::Flat => AccelProfile::Flat,
+        };
+        let _ = device.config_accel_set_profile(profile);
+        let _ = device.config_accel_set_speed(settings.speed);
+    }
+    let _ = device.config_left_handed_set(settings.left_handed);
 }
 
 impl Lucompositor {
@@ -106,6 +134,7 @@ impl Lucompositor {
         // Initialize protocols needed for displaying windows.
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let activation_state = XdgActivationState::new::<Self>(&dh);
         let foreign_toplevel_state = ForeignToplevelManagementState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let popups = PopupManager::default();
@@ -123,6 +152,7 @@ impl Lucompositor {
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "winit");
 
         // Notify clients that we have a keyboard; hotplug tracking is future work.
+        let pointer_settings = settings.pointer();
         let keyboard_settings = settings.keyboard();
         let xkb_config = XkbConfig {
             model: &keyboard_settings.model,
@@ -166,6 +196,7 @@ impl Lucompositor {
 
             compositor_state,
             xdg_shell_state,
+            activation_state,
             shm_state,
             output_manager_state,
             seat_state,
@@ -180,6 +211,7 @@ impl Lucompositor {
             pending_placement: HashSet::new(),
             cascade_index: 0,
             maximized_windows: HashMap::new(),
+            tiled_windows: HashMap::new(),
             minimized_windows: HashMap::new(),
             fullscreen_windows: HashMap::new(),
             window_parents: HashMap::new(),
@@ -194,6 +226,12 @@ impl Lucompositor {
             switcher: SwitcherState::default(),
             session: None,
             applied_keyboard: keyboard_settings,
+            active_workspace: 0,
+            window_workspaces: HashMap::new(),
+            hidden_workspace_windows: HashMap::new(),
+            hidden_workspace_fullscreen: HashMap::new(),
+            libinput_devices: Vec::new(),
+            applied_pointer: pointer_settings,
         })
     }
 
@@ -253,6 +291,28 @@ impl Lucompositor {
         {
             tracing::warn!(vt, ?error, "failed to switch VT");
         }
+    }
+
+    pub(crate) fn register_libinput_device(&mut self, mut device: LibinputDevice) {
+        apply_pointer_settings(&mut device, self.applied_pointer);
+        if !self.libinput_devices.contains(&device) {
+            self.libinput_devices.push(device);
+        }
+    }
+
+    pub(crate) fn unregister_libinput_device(&mut self, device: &LibinputDevice) {
+        self.libinput_devices.retain(|candidate| candidate != device);
+    }
+
+    pub(crate) fn sync_pointer_settings(&mut self) {
+        let desired = self.settings.pointer();
+        if desired == self.applied_pointer {
+            return;
+        }
+        for device in &mut self.libinput_devices {
+            apply_pointer_settings(device, desired);
+        }
+        self.applied_pointer = desired;
     }
 
     fn init_wayland_listener(

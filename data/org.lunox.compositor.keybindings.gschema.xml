@@ -22,6 +22,14 @@
       <default>[]</default>
       <summary>Toggle fullscreen for the focused window</summary>
     </key>
+    <key name="tile-left" type="as">
+      <default>['&lt;Super&gt;Left']</default>
+      <summary>Tile the focused window to the left half</summary>
+    </key>
+    <key name="tile-right" type="as">
+      <default>['&lt;Super&gt;Right']</default>
+      <summary>Tile the focused window to the right half</summary>
+    </key>
     <key name="switch-windows" type="as">
       <default>['&lt;Alt&gt;Tab', '&lt;Super&gt;Tab']</default>
       <summary>Switch between open windows</summary>
@@ -33,6 +41,86 @@
     <key name="switch-keyboard-layout" type="as">
       <default>['&lt;Super&gt;space']</default>
       <summary>Switch to the next keyboard layout</summary>
+    </key>
+    <key name="switch-workspace-prev" type="as">
+      <default>['&lt;Super&gt;&lt;Ctrl&gt;Left']</default>
+      <summary>Switch to the previous workspace</summary>
+    </key>
+    <key name="switch-workspace-next" type="as">
+      <default>['&lt;Super&gt;&lt;Ctrl&gt;Right']</default>
+      <summary>Switch to the next workspace</summary>
+    </key>
+    <key name="switch-workspace-1" type="as">
+      <default>['&lt;Super&gt;1']</default>
+      <summary>Switch to workspace 1</summary>
+    </key>
+    <key name="switch-workspace-2" type="as">
+      <default>['&lt;Super&gt;2']</default>
+      <summary>Switch to workspace 2</summary>
+    </key>
+    <key name="switch-workspace-3" type="as">
+      <default>['&lt;Super&gt;3']</default>
+      <summary>Switch to workspace 3</summary>
+    </key>
+    <key name="switch-workspace-4" type="as">
+      <default>['&lt;Super&gt;4']</default>
+      <summary>Switch to workspace 4</summary>
+    </key>
+    <key name="switch-workspace-5" type="as">
+      <default>['&lt;Super&gt;5']</default>
+      <summary>Switch to workspace 5</summary>
+    </key>
+    <key name="switch-workspace-6" type="as">
+      <default>['&lt;Super&gt;6']</default>
+      <summary>Switch to workspace 6</summary>
+    </key>
+    <key name="switch-workspace-7" type="as">
+      <default>['&lt;Super&gt;7']</default>
+      <summary>Switch to workspace 7</summary>
+    </key>
+    <key name="switch-workspace-8" type="as">
+      <default>['&lt;Super&gt;8']</default>
+      <summary>Switch to workspace 8</summary>
+    </key>
+    <key name="switch-workspace-9" type="as">
+      <default>['&lt;Super&gt;9']</default>
+      <summary>Switch to workspace 9</summary>
+    </key>
+    <key name="move-to-workspace-1" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;1']</default>
+      <summary>Move the focused window to workspace 1</summary>
+    </key>
+    <key name="move-to-workspace-2" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;2']</default>
+      <summary>Move the focused window to workspace 2</summary>
+    </key>
+    <key name="move-to-workspace-3" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;3']</default>
+      <summary>Move the focused window to workspace 3</summary>
+    </key>
+    <key name="move-to-workspace-4" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;4']</default>
+      <summary>Move the focused window to workspace 4</summary>
+    </key>
+    <key name="move-to-workspace-5" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;5']</default>
+      <summary>Move the focused window to workspace 5</summary>
+    </key>
+    <key name="move-to-workspace-6" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;6']</default>
+      <summary>Move the focused window to workspace 6</summary>
+    </key>
+    <key name="move-to-workspace-7" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;7']</default>
+      <summary>Move the focused window to workspace 7</summary>
+    </key>
+    <key name="move-to-workspace-8" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;8']</default>
+      <summary>Move the focused window to workspace 8</summary>
+    </key>
+    <key name="move-to-workspace-9" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;9']</default>
+      <summary>Move the focused window to workspace 9</summary>
     </key>
     <key name="quit" type="as">
       <default>['&lt;Ctrl&gt;&lt;Alt&gt;BackSpace']</default>

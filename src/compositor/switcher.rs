@@ -237,10 +237,10 @@ impl Lucompositor {
     fn switcher_entries(&self) -> Vec<SwitcherEntry> {
         let mut surfaces = Vec::new();
         for surface in &self.window_mru {
-            if (self.window_for_surface(surface).is_some()
-                || self.minimized_windows.contains_key(surface))
-                && !surfaces.contains(surface)
-            {
+            let on_active = self.window_for_surface(surface).is_some()
+                || (self.minimized_windows.contains_key(surface)
+                    && self.window_workspace(surface) == self.active_workspace);
+            if on_active && !surfaces.contains(surface) {
                 surfaces.push(surface.clone());
             }
         }
@@ -252,7 +252,8 @@ impl Lucompositor {
             }
         }
         for surface in self.minimized_windows.keys() {
-            if !surfaces.contains(surface) {
+            if self.window_workspace(surface) == self.active_workspace && !surfaces.contains(surface)
+            {
                 surfaces.push(surface.clone());
             }
         }

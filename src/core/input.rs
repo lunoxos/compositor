@@ -13,7 +13,10 @@ use smithay::{
 
 use crate::{
     compositor::{Lucompositor, spawn},
-    core::keybindings::{Action, Binding, Shortcut},
+    core::{
+        keybindings::{Action, Binding, Shortcut},
+        window::TileSide,
+    },
 };
 
 impl Lucompositor {
@@ -63,13 +66,25 @@ impl Lucompositor {
                         }
 
                         if key_state == KeyState::Pressed
-                            && let Some((shortcut, binding)) = bindings.find_entry(
-                                key.modified_sym(),
-                                modifiers.logo,
-                                modifiers.ctrl,
-                                modifiers.alt,
-                                modifiers.shift,
-                            )
+                            && let Some((shortcut, binding)) = bindings
+                                .find_entry(
+                                    key.modified_sym(),
+                                    modifiers.logo,
+                                    modifiers.ctrl,
+                                    modifiers.alt,
+                                    modifiers.shift,
+                                )
+                                .or_else(|| {
+                                    key.raw_latin_sym_or_raw_current_sym().and_then(|latin_sym| {
+                                        bindings.find_entry(
+                                            latin_sym,
+                                            modifiers.logo,
+                                            modifiers.ctrl,
+                                            modifiers.alt,
+                                            modifiers.shift,
+                                        )
+                                    })
+                                })
                         {
                             state.shortcut_keys.insert(keycode);
                             state.run_binding(binding, Some(shortcut));
@@ -325,9 +340,27 @@ impl Lucompositor {
                     }
                 }
             }
+            Action::TileLeft => {
+                if let Some(toplevel) = focused_toplevel(self) {
+                    self.tile_window(&toplevel, TileSide::Left);
+                }
+            }
+            Action::TileRight => {
+                if let Some(toplevel) = focused_toplevel(self) {
+                    self.tile_window(&toplevel, TileSide::Right);
+                }
+            }
             Action::SwitchWindows => self.trigger_window_switcher(1, shortcut),
             Action::SwitchWindowsBackward => self.trigger_window_switcher(-1, shortcut),
             Action::SwitchKeyboardLayout => self.cycle_keyboard_layout(),
+            Action::SwitchWorkspacePrev => self.step_workspace(-1),
+            Action::SwitchWorkspaceNext => self.step_workspace(1),
+            Action::SwitchWorkspace(index) => self.switch_workspace(*index as usize),
+            Action::MoveToWorkspace(index) => {
+                if let Some(toplevel) = focused_toplevel(self) {
+                    self.move_window_to_workspace(toplevel.wl_surface(), *index as usize);
+                }
+            }
         }
     }
 }
