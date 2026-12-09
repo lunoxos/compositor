@@ -41,6 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Timer::from_duration(SETTINGS_POLL_INTERVAL),
         |_, _, state| {
             state.settings.poll();
+            state.sync_keyboard_settings();
             TimeoutAction::ToDuration(SETTINGS_POLL_INTERVAL)
         },
     )?;

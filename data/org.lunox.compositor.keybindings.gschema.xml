@@ -30,6 +30,10 @@
       <default>['&lt;Alt&gt;&lt;Shift&gt;Tab', '&lt;Super&gt;&lt;Shift&gt;Tab']</default>
       <summary>Switch between open windows in reverse order</summary>
     </key>
+    <key name="switch-keyboard-layout" type="as">
+      <default>['&lt;Super&gt;space']</default>
+      <summary>Switch to the next keyboard layout</summary>
+    </key>
     <key name="quit" type="as">
       <default>['&lt;Ctrl&gt;&lt;Alt&gt;BackSpace']</default>
       <summary>End the session</summary>

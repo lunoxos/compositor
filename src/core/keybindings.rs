@@ -58,10 +58,11 @@ pub(crate) enum Action {
     FullscreenWindow,
     SwitchWindows,
     SwitchWindowsBackward,
+    SwitchKeyboardLayout,
 }
 
 impl Action {
-    pub(crate) const ALL: [Action; 9] = [
+    pub(crate) const ALL: [Action; 10] = [
         Action::Terminal,
         Action::Rebuild,
         Action::Quit,
@@ -71,6 +72,7 @@ impl Action {
         Action::FullscreenWindow,
         Action::SwitchWindows,
         Action::SwitchWindowsBackward,
+        Action::SwitchKeyboardLayout,
     ];
 
     /// The schema key holding this action's shortcuts.
@@ -85,6 +87,7 @@ impl Action {
             Action::FullscreenWindow => "fullscreen-window",
             Action::SwitchWindows => "switch-windows",
             Action::SwitchWindowsBackward => "switch-windows-backward",
+            Action::SwitchKeyboardLayout => "switch-keyboard-layout",
         }
     }
 }

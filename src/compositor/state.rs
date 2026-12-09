@@ -5,9 +5,16 @@ use std::{
 };
 
 use smithay::{
-    backend::renderer::element::memory::MemoryRenderBuffer,
+    backend::{
+        renderer::element::memory::MemoryRenderBuffer,
+        session::{Session, libseat::LibSeatSession},
+    },
     desktop::{PopupGrab, PopupManager, Space, Window, WindowSurfaceType},
-    input::{Seat, SeatState, keyboard::Keycode, pointer::CursorImageStatus},
+    input::{
+        Seat, SeatState,
+        keyboard::{Keycode, XkbConfig},
+        pointer::CursorImageStatus,
+    },
     reexports::{
         calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction, generic::Generic},
         wayland_server::{
@@ -30,7 +37,7 @@ use smithay::{
 
 use crate::{
     core::{
-        settings::CompositorSettings,
+        settings::{CompositorSettings, KeyboardSettings},
         window::{FullscreenWindow, MinimizedWindow},
     },
     compositor::switcher::SwitcherState,
@@ -82,6 +89,8 @@ pub struct Lucompositor {
     pub(crate) clipboard_capture: Option<ClipboardCapture>,
     pub window_mru: Vec<WlSurface>,
     pub(crate) switcher: SwitcherState,
+    pub session: Option<LibSeatSession>,
+    pub applied_keyboard: KeyboardSettings,
 }
 
 impl Lucompositor {
@@ -114,7 +123,26 @@ impl Lucompositor {
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "winit");
 
         // Notify clients that we have a keyboard; hotplug tracking is future work.
-        seat.add_keyboard(Default::default(), 200, 25)?;
+        let keyboard_settings = settings.keyboard();
+        let xkb_config = XkbConfig {
+            model: &keyboard_settings.model,
+            layout: &keyboard_settings.layout,
+            variant: &keyboard_settings.variant,
+            options: keyboard_settings.options.clone(),
+            ..Default::default()
+        };
+        if let Err(error) = seat.add_keyboard(
+            xkb_config,
+            keyboard_settings.repeat_delay,
+            keyboard_settings.repeat_rate,
+        ) {
+            tracing::warn!(?error, "failed to apply configured XKB keymap; falling back to default");
+            seat.add_keyboard(
+                XkbConfig::default(),
+                keyboard_settings.repeat_delay,
+                keyboard_settings.repeat_rate,
+            )?;
+        }
 
         // Notify clients that we have a pointer (mouse).
         seat.add_pointer();
@@ -164,7 +192,67 @@ impl Lucompositor {
             clipboard_capture: None,
             window_mru: Vec::new(),
             switcher: SwitcherState::default(),
+            session: None,
+            applied_keyboard: keyboard_settings,
         })
+    }
+
+    pub(crate) fn sync_keyboard_settings(&mut self) {
+        let desired = self.settings.keyboard();
+        if desired == self.applied_keyboard {
+            return;
+        }
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+
+        let xkb_changed = desired.model != self.applied_keyboard.model
+            || desired.layout != self.applied_keyboard.layout
+            || desired.variant != self.applied_keyboard.variant
+            || desired.options != self.applied_keyboard.options;
+        let repeat_changed = desired.repeat_delay != self.applied_keyboard.repeat_delay
+            || desired.repeat_rate != self.applied_keyboard.repeat_rate;
+
+        if xkb_changed {
+            let xkb = XkbConfig {
+                model: &desired.model,
+                layout: &desired.layout,
+                variant: &desired.variant,
+                options: desired.options.clone(),
+                ..Default::default()
+            };
+            if let Err(error) = keyboard.set_xkb_config(self, xkb) {
+                tracing::warn!(?error, "failed to update XKB keyboard settings");
+            }
+        }
+        if repeat_changed {
+            keyboard.change_repeat_info(desired.repeat_rate, desired.repeat_delay);
+        }
+        self.applied_keyboard = desired;
+    }
+
+    pub(crate) fn cycle_keyboard_layout(&mut self) {
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.with_xkb_state(self, |mut context| {
+                context.cycle_next_layout();
+            });
+        }
+    }
+
+    pub(crate) fn switch_vt(&mut self, vt: i32) {
+        if !self.settings.allow_vt_switching() {
+            tracing::debug!(vt, "VT switching is disabled by settings");
+            return;
+        }
+        if self.session.is_none() {
+            return;
+        }
+        self.cancel_window_switcher();
+        if let Some(session) = self.session.as_mut()
+            && let Err(error) = session.change_vt(vt)
+        {
+            tracing::warn!(vt, ?error, "failed to switch VT");
+        }
     }
 
     fn init_wayland_listener(

@@ -28,6 +28,41 @@
       <summary>Attach dialog windows to the parent window</summary>
       <description>Attach dialog windows with a parent to that window so they move, raise, and minimize together.</description>
     </key>
+    <key name="allow-vt-switching" type="b">
+      <default>true</default>
+      <summary>Allow switching virtual terminals</summary>
+      <description>Allow switching to another virtual terminal using Ctrl+Alt+F1 through Ctrl+Alt+F12. Disable for locked-down or kiosk setups.</description>
+    </key>
+    <key name="xkb-layout" type="s">
+      <default>''</default>
+      <summary>Keyboard layouts</summary>
+      <description>Comma-separated XKB keyboard layouts (for example 'us,gr'). Empty uses XKB_DEFAULT_LAYOUT or system defaults.</description>
+    </key>
+    <key name="xkb-variant" type="s">
+      <default>''</default>
+      <summary>Keyboard layout variants</summary>
+      <description>Comma-separated XKB variants matching xkb-layout.</description>
+    </key>
+    <key name="xkb-options" type="s">
+      <default>''</default>
+      <summary>XKB keyboard options</summary>
+      <description>Comma-separated XKB options (for example 'grp:alt_shift_toggle,caps:escape').</description>
+    </key>
+    <key name="xkb-model" type="s">
+      <default>''</default>
+      <summary>Keyboard model</summary>
+      <description>XKB keyboard model name. Empty uses the default model.</description>
+    </key>
+    <key name="keyboard-repeat-delay" type="u">
+      <default>200</default>
+      <range min="100" max="2000"/>
+      <summary>Keyboard repeat delay in milliseconds</summary>
+    </key>
+    <key name="keyboard-repeat-rate" type="u">
+      <default>25</default>
+      <range min="1" max="100"/>
+      <summary>Keyboard repeat rate in characters per second</summary>
+    </key>
     <key name="fallback-color" type="s">
       <default>'#000000'</default>
       <summary>Output color shown where no surface is drawn</summary>

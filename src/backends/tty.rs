@@ -224,6 +224,7 @@ pub fn init_tty(
 
     let output_global = output.create_global::<Lucompositor>(&state.display_handle);
     state.space.map_output(&output, (0, 0));
+    state.session = Some(session.clone());
     let runtime = Rc::new(RefCell::new(TtyRuntime {
         _session: session.clone(),
         _output_global: output_global,
@@ -276,8 +277,9 @@ pub fn init_tty(
     let session_runtime = runtime.clone();
     event_loop.handle().insert_source(
         notifier,
-        move |event, _, _state| match event {
+        move |event, _, state| match event {
             SessionEvent::PauseSession => {
+                state.shortcut_keys.clear();
                 libinput.suspend();
                 let mut runtime = session_runtime.borrow_mut();
                 runtime.output_manager.pause();

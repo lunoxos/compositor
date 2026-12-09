@@ -25,6 +25,16 @@ pub struct CompositorSettings {
     changed: Rc<Cell<bool>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyboardSettings {
+    pub model: String,
+    pub layout: String,
+    pub variant: String,
+    pub options: Option<String>,
+    pub repeat_delay: i32,
+    pub repeat_rate: i32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputModeSettings {
     pub width: u32,
@@ -146,6 +156,23 @@ impl CompositorSettings {
 
     pub fn attach_modal_dialogs(&self) -> bool {
         self.settings.boolean("attach-modal-dialogs")
+    }
+
+    pub fn allow_vt_switching(&self) -> bool {
+        self.settings.boolean("allow-vt-switching")
+    }
+
+    pub fn keyboard(&self) -> KeyboardSettings {
+        let options = self.settings.string("xkb-options");
+        let options = options.trim();
+        KeyboardSettings {
+            model: self.settings.string("xkb-model").trim().to_string(),
+            layout: self.settings.string("xkb-layout").trim().to_string(),
+            variant: self.settings.string("xkb-variant").trim().to_string(),
+            options: (!options.is_empty()).then(|| options.to_string()),
+            repeat_delay: self.settings.uint("keyboard-repeat-delay").clamp(100, 2000) as i32,
+            repeat_rate: self.settings.uint("keyboard-repeat-rate").clamp(1, 100) as i32,
+        }
     }
 
     pub fn output_mode(&self) -> OutputModeSettings {
@@ -396,6 +423,39 @@ mod tests {
             .set_boolean("attach-modal-dialogs", false)
             .unwrap();
         assert!(!settings.attach_modal_dialogs());
+    }
+
+    #[test]
+    fn vt_switching_and_keyboard_settings_follow_schema_values() {
+        let (settings, _) = memory_settings();
+        assert!(settings.allow_vt_switching());
+        let defaults = settings.keyboard();
+        assert_eq!(defaults.layout, "");
+        assert_eq!(defaults.options, None);
+        assert_eq!(defaults.repeat_delay, 200);
+        assert_eq!(defaults.repeat_rate, 25);
+
+        settings
+            .settings
+            .set_boolean("allow-vt-switching", false)
+            .unwrap();
+        settings.settings.set_string("xkb-layout", "us,gr").unwrap();
+        settings
+            .settings
+            .set_string("xkb-options", "grp:alt_shift_toggle")
+            .unwrap();
+        settings
+            .settings
+            .set_uint("keyboard-repeat-delay", 350)
+            .unwrap();
+        settings.settings.set_uint("keyboard-repeat-rate", 40).unwrap();
+
+        assert!(!settings.allow_vt_switching());
+        let updated = settings.keyboard();
+        assert_eq!(updated.layout, "us,gr");
+        assert_eq!(updated.options.as_deref(), Some("grp:alt_shift_toggle"));
+        assert_eq!(updated.repeat_delay, 350);
+        assert_eq!(updated.repeat_rate, 40);
     }
 
     #[test]

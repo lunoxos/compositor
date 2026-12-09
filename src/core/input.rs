@@ -4,7 +4,7 @@ use smithay::{
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
-        keyboard::{FilterResult, Keysym},
+        keyboard::{FilterResult, Keysym, keysyms},
         pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
     },
     utils::SERIAL_COUNTER,
@@ -49,6 +49,17 @@ impl Lucompositor {
                         if key_state == KeyState::Released && state.switcher_should_commit(modifiers) {
                             state.commit_window_switcher();
                             return FilterResult::Forward;
+                        }
+
+                        let sym_raw = key.modified_sym().raw();
+                        if key_state == KeyState::Pressed
+                            && (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12)
+                                .contains(&sym_raw)
+                        {
+                            state.shortcut_keys.insert(keycode);
+                            let vt = (sym_raw - keysyms::KEY_XF86Switch_VT_1 + 1) as i32;
+                            state.switch_vt(vt);
+                            return FilterResult::Intercept(());
                         }
 
                         if key_state == KeyState::Pressed
@@ -316,6 +327,7 @@ impl Lucompositor {
             }
             Action::SwitchWindows => self.trigger_window_switcher(1, shortcut),
             Action::SwitchWindowsBackward => self.trigger_window_switcher(-1, shortcut),
+            Action::SwitchKeyboardLayout => self.cycle_keyboard_layout(),
         }
     }
 }
