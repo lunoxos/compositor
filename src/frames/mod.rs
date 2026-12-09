@@ -1,4 +1,5 @@
 pub mod cursor;
+pub mod decoration;
 
 use std::time::Duration;
 

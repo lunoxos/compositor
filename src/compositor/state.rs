@@ -31,7 +31,10 @@ use smithay::{
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
         selection::primary_selection::PrimarySelectionState,
-        shell::{wlr_layer::WlrLayerShellState, xdg::XdgShellState},
+        shell::{
+            wlr_layer::WlrLayerShellState,
+            xdg::{XdgShellState, decoration::XdgDecorationState},
+        },
         shm::ShmState,
         socket::ListeningSocketSource,
         viewporter::ViewporterState,
@@ -67,6 +70,7 @@ pub struct Lucompositor {
     // Smithay State
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    pub decoration_state: XdgDecorationState,
     pub activation_state: XdgActivationState,
     pub viewporter_state: ViewporterState,
     pub fractional_scale_manager_state: FractionalScaleManagerState,
@@ -166,6 +170,7 @@ impl Lucompositor {
         // Initialize protocols needed for displaying windows.
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let decoration_state = XdgDecorationState::new::<Self>(&dh);
         let activation_state = XdgActivationState::new::<Self>(&dh);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
@@ -237,6 +242,7 @@ impl Lucompositor {
 
             compositor_state,
             xdg_shell_state,
+            decoration_state,
             activation_state,
             viewporter_state,
             fractional_scale_manager_state,

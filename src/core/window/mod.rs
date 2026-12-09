@@ -8,7 +8,9 @@ use smithay::{
     input::pointer::MotionEvent,
     output::Output,
     reexports::{
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode, shell::server::xdg_toplevel,
+        },
         wayland_server::{
             Resource,
             protocol::{wl_output::WlOutput, wl_surface::WlSurface},
@@ -34,6 +36,103 @@ pub struct MinimizedWindow {
 /// Upper bound of the `workspace-count` setting, matching the
 /// `switch-workspace-1..9` and `move-to-workspace-1..9` shortcuts.
 pub const MAX_WORKSPACE_COUNT: usize = 9;
+
+/// Height of the server-side titlebar, in logical pixels.
+pub const DECORATION_TITLEBAR_HEIGHT: i32 = 30;
+/// Width of the server-side window border, in logical pixels.
+pub const DECORATION_BORDER_WIDTH: i32 = 2;
+
+/// Offset from the frame's top-left corner to the window content.
+pub fn decoration_inset() -> Point<i32, Logical> {
+    Point::from((
+        DECORATION_BORDER_WIDTH,
+        DECORATION_TITLEBAR_HEIGHT + DECORATION_BORDER_WIDTH,
+    ))
+}
+
+/// The decoration frame drawn around a window's content.
+pub fn decoration_frame(content: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        content.loc - decoration_inset(),
+        Size::from((
+            content.size.w + DECORATION_BORDER_WIDTH * 2,
+            content.size.h + DECORATION_TITLEBAR_HEIGHT + DECORATION_BORDER_WIDTH * 2,
+        )),
+    )
+}
+
+/// The titlebar strip of a window's decoration frame.
+pub fn decoration_titlebar(content: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let frame = decoration_frame(content);
+    Rectangle::new(
+        frame.loc,
+        Size::from((
+            frame.size.w,
+            DECORATION_TITLEBAR_HEIGHT + DECORATION_BORDER_WIDTH,
+        )),
+    )
+}
+
+/// Content size for a window that fills a decorated frame of `frame_size`.
+pub fn decorated_content_size(frame_size: Size<i32, Logical>) -> Size<i32, Logical> {
+    Size::from((
+        (frame_size.w - DECORATION_BORDER_WIDTH * 2).max(1),
+        (frame_size.h - DECORATION_TITLEBAR_HEIGHT - DECORATION_BORDER_WIDTH * 2).max(1),
+    ))
+}
+
+/// Frame size needed to give a window `content_size` of content.
+pub fn decorated_frame_size(content_size: Size<i32, Logical>) -> Size<i32, Logical> {
+    Size::from((
+        content_size.w + DECORATION_BORDER_WIDTH * 2,
+        content_size.h + DECORATION_TITLEBAR_HEIGHT + DECORATION_BORDER_WIDTH * 2,
+    ))
+}
+
+/// Whether the compositor draws a frame around `window`.
+///
+/// Decorations are opt-in: only a toplevel that negotiated `Mode::ServerSide`
+/// through xdg-decoration gets compositor chrome. Clients drawing their own
+/// decorations (GTK and other CSD toolkits) are left untouched.
+pub(crate) fn uses_server_side_decorations(window: &Window) -> bool {
+    window
+        .toplevel()
+        .and_then(|toplevel| toplevel.with_pending_state(|state| state.decoration_mode))
+        .is_some_and(|mode| mode == Mode::ServerSide)
+}
+
+/// Offset from the frame's top-left corner to `window`'s content.
+pub(crate) fn window_inset(window: &Window) -> Point<i32, Logical> {
+    if uses_server_side_decorations(window) {
+        decoration_inset()
+    } else {
+        Point::from((0, 0))
+    }
+}
+
+/// Content size `window` gets when it may occupy a frame of `frame_size`.
+pub(crate) fn window_content_size(
+    window: &Window,
+    frame_size: Size<i32, Logical>,
+) -> Size<i32, Logical> {
+    if uses_server_side_decorations(window) {
+        decorated_content_size(frame_size)
+    } else {
+        frame_size
+    }
+}
+
+/// Space `window` needs for `content_size`, including decorations only when drawn.
+pub(crate) fn window_frame_size(
+    window: &Window,
+    content_size: Size<i32, Logical>,
+) -> Size<i32, Logical> {
+    if uses_server_side_decorations(window) {
+        decorated_frame_size(content_size)
+    } else {
+        content_size
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TileSide {
@@ -187,7 +286,8 @@ impl Lucompositor {
         else {
             return;
         };
-        let target = placement::center_on(parent_geometry, size, area);
+        let target = placement::center_on(parent_geometry, window_frame_size(window, size), area)
+            + window_inset(window);
         if self.space.element_location(window) != Some(target) {
             self.space.map_element(window.clone(), target, false);
         }
@@ -207,6 +307,30 @@ impl Lucompositor {
             .toplevel_surfaces()
             .iter()
             .find(|toplevel| toplevel.wl_surface() == wl_surface)
+            .cloned()
+    }
+
+    /// The topmost window whose titlebar is under `pos`.
+    pub(crate) fn titlebar_window_at(&self, pos: Point<f64, Logical>) -> Option<Window> {
+        self.space
+            .elements()
+            .rev()
+            .find(|window| {
+                let Some(toplevel) = window.toplevel() else {
+                    return false;
+                };
+                if self.fullscreen_windows.contains_key(toplevel.wl_surface())
+                    || !uses_server_side_decorations(window)
+                {
+                    return false;
+                }
+                let Some(content) = self.space.element_geometry(window) else {
+                    return false;
+                };
+                decoration_titlebar(content)
+                    .to_f64()
+                    .contains(pos)
+            })
             .cloned()
     }
 
@@ -305,13 +429,14 @@ impl Lucompositor {
             .toplevel()
             .and_then(|toplevel| toplevel.parent())
             .and_then(|parent| self.window_for_surface(&parent));
+        let frame_size = window_frame_size(window, size);
         if let Some(parent) = parent {
             let parent_geometry = self.space.element_geometry(&parent);
             let area = self
                 .output_for_window(&parent)
                 .and_then(|output| self.usable_geometry_for_output(&output));
             if let (Some(parent_geometry), Some(area)) = (parent_geometry, area) {
-                return Some(placement::center_on(parent_geometry, size, area));
+                return Some(placement::center_on(parent_geometry, frame_size, area) + window_inset(window));
             }
         }
 
@@ -333,7 +458,7 @@ impl Lucompositor {
             cascade_index = self.cascade_index;
             self.cascade_index += 1;
         }
-        Some(placement::place(policy, size, area, pointer, cascade_index))
+        Some(placement::place(policy, frame_size, area, pointer, cascade_index) + window_inset(window))
     }
 
     pub(crate) fn maximize_window(&mut self, surface: &ToplevelSurface) {
@@ -372,14 +497,16 @@ impl Lucompositor {
                 tile_restore.unwrap_or_else(|| Rectangle::new(location, window.geometry().size))
             });
 
+        let content_size = window_content_size(&window, output_geometry.size);
+        let inset = window_inset(&window);
         surface.with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::Maximized);
-            state.size = Some(output_geometry.size);
+            state.size = Some(content_size);
         });
         set_tiled_states(surface, None);
         surface.send_pending_configure();
         self.space
-            .map_element(window.clone(), output_geometry.loc, true);
+            .map_element(window.clone(), output_geometry.loc + inset, true);
         self.sync_attached_children_positions(&window);
         self.raise_with_attached(&window);
     }
@@ -472,13 +599,16 @@ impl Lucompositor {
             },
         );
 
+        let content_size = window_content_size(&window, tile_rect.size);
+        let inset = window_inset(&window);
         surface.with_pending_state(|state| {
             state.states.unset(xdg_toplevel::State::Maximized);
-            state.size = Some(tile_rect.size);
+            state.size = Some(content_size);
         });
         set_tiled_states(surface, Some(side));
         surface.send_pending_configure();
-        self.space.map_element(window.clone(), tile_rect.loc, true);
+        self.space
+            .map_element(window.clone(), tile_rect.loc + inset, true);
         self.sync_attached_children_positions(&window);
         self.raise_with_attached(&window);
     }
@@ -1045,20 +1175,23 @@ impl Lucompositor {
         let Some(output_geometry) = self.usable_geometry_for_output(&output) else {
             return;
         };
+        let content_size = window_content_size(window, output_geometry.size);
+        let inset = window_inset(window);
         if self.maximized_windows.contains_key(&surface) {
             toplevel.with_pending_state(|pending| {
-                pending.size = Some(output_geometry.size);
+                pending.size = Some(content_size);
             });
             toplevel.send_pending_configure();
             self.space
-                .map_element(window.clone(), output_geometry.loc, false);
+                .map_element(window.clone(), output_geometry.loc + inset, false);
         } else if let Some(side) = self.tiled_windows.get(&surface).map(|tiled| tiled.side) {
             let tile_rect = tile_geometry(output_geometry, side);
             toplevel.with_pending_state(|pending| {
-                pending.size = Some(tile_rect.size);
+                pending.size = Some(window_content_size(window, tile_rect.size));
             });
             toplevel.send_pending_configure();
-            self.space.map_element(window.clone(), tile_rect.loc, false);
+            self.space
+                .map_element(window.clone(), tile_rect.loc + inset, false);
         }
     }
 
@@ -1394,19 +1527,22 @@ impl Lucompositor {
                 continue;
             };
             let surface = toplevel.wl_surface().clone();
+            let content_size = window_content_size(&window, output_geometry.size);
+            let inset = window_inset(&window);
             if self.maximized_windows.contains_key(&surface) {
                 toplevel.with_pending_state(|pending| {
-                    pending.size = Some(output_geometry.size);
+                    pending.size = Some(content_size);
                 });
                 toplevel.send_pending_configure();
-                self.space.map_element(window, output_geometry.loc, true);
+                self.space
+                    .map_element(window, output_geometry.loc + inset, true);
             } else if let Some(side) = self.tiled_windows.get(&surface).map(|tiled| tiled.side) {
                 let tile_rect = tile_geometry(output_geometry, side);
                 toplevel.with_pending_state(|pending| {
-                    pending.size = Some(tile_rect.size);
+                    pending.size = Some(window_content_size(&window, tile_rect.size));
                 });
                 toplevel.send_pending_configure();
-                self.space.map_element(window, tile_rect.loc, true);
+                self.space.map_element(window, tile_rect.loc + inset, true);
             }
         }
     }
@@ -1525,7 +1661,8 @@ fn maximized_drag_restore_location(
 #[cfg(test)]
 mod tests {
     use super::{
-        TileSide, maximized_drag_restore_location, next_horizontal_output_origin,
+        TileSide, decoration_frame, decoration_titlebar, decorated_content_size,
+        decorated_frame_size, maximized_drag_restore_location, next_horizontal_output_origin,
         point_in_any_output, relocate_rect_to_area, tile_geometry, window_center,
     };
     use crate::compositor::Lucompositor;
@@ -1554,6 +1691,22 @@ mod tests {
         output.change_current_state(Some(mode), None, Some(Scale::Integer(1)), None);
         output.set_preferred(mode);
         output
+    }
+
+    #[test]
+    fn decoration_frame_surrounds_content_and_reserves_the_titlebar() {
+        let content = Rectangle::new((100, 200).into(), (800, 600).into());
+        let frame = decoration_frame(content);
+        assert_eq!(frame, Rectangle::new((98, 168).into(), (804, 634).into()));
+
+        let titlebar = decoration_titlebar(content);
+        assert_eq!(titlebar, Rectangle::new((98, 168).into(), (804, 32).into()));
+
+        assert_eq!(
+            decorated_content_size(frame.size),
+            content.size
+        );
+        assert_eq!(decorated_frame_size(content.size), frame.size);
     }
 
     #[test]

@@ -5,7 +5,9 @@ use smithay::{
     },
     input::{
         keyboard::{FilterResult, Keysym, keysyms},
-        pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
+        pointer::{
+            AxisFrame, ButtonEvent, Focus, GrabStartData, MotionEvent, RelativeMotionEvent,
+        },
     },
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size},
     wayland::shell::xdg::ToplevelSurface,
@@ -15,7 +17,7 @@ use crate::{
     compositor::{Lucompositor, spawn},
     core::{
         keybindings::{Action, Binding, Shortcut},
-        window::TileSide,
+        window::{TileSide, grabs::MoveSurfaceGrab},
     },
 };
 
@@ -224,7 +226,37 @@ impl Lucompositor {
                 // Clicking a panel (taskbar) must not change which window is active,
                 // or "click the active window's button to minimize it" could never work.
                 let over_panel = self.layer_surface_under(pointer.current_location()).is_some();
-                if ButtonState::Pressed == button_state && !pointer.is_grabbed() && !over_panel {
+                let pressed_window = (ButtonState::Pressed == button_state
+                    && !pointer.is_grabbed()
+                    && !over_panel)
+                    .then(|| pointer.current_location())
+                    .and_then(|location| {
+                        // Only grab a titlebar that is not covered by window content or a panel.
+                        if self.surface_under(location).is_some() {
+                            return None;
+                        }
+                        self.titlebar_window_at(location)
+                            .map(|window| (window, location))
+                    });
+                if let Some((window, location)) = pressed_window {
+                    let Some(toplevel) = window.toplevel() else {
+                        return;
+                    };
+                    let surface = toplevel.wl_surface().clone();
+                    let initial_location =
+                        self.space.element_location(&window).unwrap_or_default();
+                    self.focus_window_from_pointer(window.clone(), serial);
+                    let start_data = GrabStartData {
+                        focus: Some((surface, location)),
+                        button,
+                        location,
+                    };
+                    let grab = MoveSurfaceGrab::new(start_data, window, initial_location);
+                    pointer.set_grab(self, grab, serial, Focus::Clear);
+                } else if ButtonState::Pressed == button_state
+                    && !pointer.is_grabbed()
+                    && !over_panel
+                {
                     if let Some((window, _loc)) = self
                         .space
                         .element_under(pointer.current_location())

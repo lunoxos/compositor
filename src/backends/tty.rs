@@ -18,7 +18,10 @@ use smithay::{
         egl::{EGLContext, EGLDisplay, context::ContextPriority},
         input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{element::surface::WaylandSurfaceRenderElement, gles::GlesRenderer},
+        renderer::{
+            element::{solid::SolidColorRenderElement, surface::WaylandSurfaceRenderElement},
+            gles::GlesRenderer,
+        },
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, primary_gpu},
     },
@@ -45,6 +48,7 @@ use crate::{
     frames::{
         RepaintOutcome,
         cursor::{CursorRenderElement, render_cursor_elements},
+        decoration::decoration_elements,
         frame_clear_color, post_repaint, send_frame_callbacks,
     },
 };
@@ -53,6 +57,7 @@ smithay::backend::renderer::element::render_elements! {
     TtyRenderElement<=GlesRenderer>;
     Space=SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
     Cursor=CursorRenderElement<GlesRenderer>,
+    Decoration=SolidColorRenderElement,
 }
 
 impl std::fmt::Debug for TtyRenderElement {
@@ -60,6 +65,7 @@ impl std::fmt::Debug for TtyRenderElement {
         match self {
             Self::Space(element) => f.debug_tuple("Space").field(element).finish(),
             Self::Cursor(element) => f.debug_tuple("Cursor").field(element).finish(),
+            Self::Decoration(element) => f.debug_tuple("Decoration").field(element).finish(),
             Self::_GenericCatcher(_) => unreachable!(),
         }
     }
@@ -555,6 +561,16 @@ fn render_output_frame(
             return (RepaintOutcome::Failed, false);
         }
     };
+
+    // Decorations go last, i.e. behind every window and panel: a frame belongs to its
+    // own window's stacking slot and must not float above windows stacked on top of it.
+    if fullscreen_space.is_none() {
+        elements.extend(
+            decoration_elements(state, output)
+                .into_iter()
+                .map(TtyRenderElement::from),
+        );
+    }
 
     match drm_output.render_frame(renderer, &elements, clear_color, FrameFlags::DEFAULT) {
         Ok(result) if !result.is_empty => match drm_output.queue_frame(()) {

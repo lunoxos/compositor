@@ -2,10 +2,17 @@ use std::time::Duration;
 
 use smithay::{
     backend::{
-        renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
+        renderer::{
+            damage::OutputDamageTracker,
+            element::{solid::SolidColorRenderElement, surface::WaylandSurfaceRenderElement},
+            gles::GlesRenderer,
+        },
         winit::{self, WinitEvent},
     },
-    desktop::layer_map_for_output,
+    desktop::{
+        Window, layer_map_for_output,
+        space::{SpaceRenderElements, space_render_elements},
+    },
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::calloop::EventLoop,
     utils::Transform,
@@ -15,9 +22,22 @@ use crate::{
     compositor::Lucompositor,
     frames::{
         cursor::{CursorRenderElement, render_cursor_elements},
+        decoration::decoration_elements,
         frame_clear_color, send_frame_callbacks,
     },
 };
+
+smithay::backend::renderer::element::render_elements! {
+    WinitOverlayElement<=GlesRenderer>;
+    Cursor=CursorRenderElement<GlesRenderer>,
+    Decoration=SolidColorRenderElement,
+}
+
+smithay::backend::renderer::element::render_elements! {
+    WinitRenderElement<=GlesRenderer>;
+    Window=SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
+    Overlay=WinitOverlayElement,
+}
 
 pub fn init_winit(
     event_loop: &mut EventLoop<Lucompositor>,
@@ -115,29 +135,53 @@ pub fn init_winit(
                     } else {
                         Vec::new()
                     };
-                    let result = match smithay::desktop::space::render_output::<
-                        _,
-                        CursorRenderElement<GlesRenderer>,
-                        _,
-                        _,
-                    >(
+                    let cursor_overlays: Vec<WinitOverlayElement> = cursor_elements
+                        .into_iter()
+                        .map(WinitOverlayElement::Cursor)
+                        .collect();
+                    let decoration_overlays: Vec<WinitOverlayElement> =
+                        if fullscreen_space.is_none() {
+                            decoration_elements(state, &output)
+                                .into_iter()
+                                .map(WinitOverlayElement::Decoration)
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                    let space_elements = match space_render_elements::<_, Window, _>(
+                        renderer,
+                        render_spaces,
                         &output,
+                        1.0,
+                    ) {
+                        Ok(elements) => elements,
+                        Err(error) => {
+                            tracing::warn!(?error, "failed to collect winit render elements");
+                            return;
+                        }
+                    };
+                    // Front-to-back: cursor, windows and panels, then decorations behind them.
+                    let mut render_elements: Vec<WinitRenderElement> = cursor_overlays
+                        .into_iter()
+                        .map(WinitRenderElement::Overlay)
+                        .collect();
+                    render_elements
+                        .extend(space_elements.into_iter().map(WinitRenderElement::Window));
+                    render_elements
+                        .extend(decoration_overlays.into_iter().map(WinitRenderElement::Overlay));
+                    match damage_tracker.render_output(
                         renderer,
                         &mut framebuffer,
-                        1.0,
                         0,
-                        render_spaces,
-                        &cursor_elements,
-                        &mut damage_tracker,
+                        &render_elements,
                         clear_color,
                     ) {
-                        Ok(result) => result,
+                        Ok(result) => result.damage.cloned(),
                         Err(error) => {
                             tracing::warn!(?error, "failed to render winit frame");
                             return;
                         }
-                    };
-                    result.damage.cloned()
+                    }
                 };
                 if let Some(damage) = damage.as_deref() {
                     if let Err(error) = backend.submit(Some(damage)) {

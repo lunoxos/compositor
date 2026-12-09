@@ -16,7 +16,10 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Size},
 };
 
-use crate::{compositor::Lucompositor, core::window::TileSide};
+use crate::{
+    compositor::Lucompositor,
+    core::window::{TileSide, window_frame_size, window_inset},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EdgeSnap {
@@ -217,18 +220,20 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
             .as_ref()
             .and_then(|output| data.usable_geometry_for_output(output));
 
+        let inset = window_inset(&self.window);
         let new_location = if let Some(area) = area {
             let threshold = data.settings.drag_threshold() as f64;
+            // Clamp the decorated frame, not the content, so the titlebar stays reachable.
             let (clamped, snap) = clamp_window_drag(
-                raw_location,
+                raw_location - inset.to_f64(),
                 delta,
-                self.window.geometry().size,
+                window_frame_size(&self.window, self.window.geometry().size),
                 area,
                 threshold,
                 &mut self.edge_resistance,
             );
             self.pending_snap = snap.map(|edge| (edge, target_output));
-            clamped
+            clamped + inset
         } else {
             self.pending_snap = None;
             raw_location.to_i32_round()
