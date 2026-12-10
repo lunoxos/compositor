@@ -241,6 +241,7 @@ impl Lucompositor {
                     self.maximize_window(&toplevel);
                 }
             }
+            TitlebarButton::AppMenu => {}
         }
     }
 

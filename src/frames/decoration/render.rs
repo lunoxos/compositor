@@ -131,6 +131,14 @@ fn draw_buttons(
                 context.move_to(right, top);
                 context.line_to(left, bottom);
             }
+            TitlebarButton::AppMenu => {
+                context.move_to(left, bottom - 6.0);
+                context.line_to(left + 4.0, bottom - 6.0);
+                context.move_to(left, bottom - 4.0);
+                context.line_to(left + 4.0, bottom - 4.0);
+                context.move_to(left, bottom - 2.0);
+                context.line_to(left + 4.0, bottom - 2.0);
+            }
         }
         let _ = context.stroke();
     }

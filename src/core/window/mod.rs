@@ -9,8 +9,7 @@ mod states;
 mod workspaces;
 
 pub use decoration::{
-    DECORATION_BORDER_WIDTH, decoration_frame, decoration_titlebar, decorated_content_size,
-    decorated_frame_size,
+    DECORATION_BORDER_WIDTH, decoration_frame, decoration_titlebar,
 };
 pub(crate) use decoration::{uses_server_side_decorations, window_frame_size, window_inset};
 pub(crate) use geometry::{

@@ -114,6 +114,7 @@ pub enum TitlebarButton {
     Minimize,
     Maximize,
     Close,
+    AppMenu,
 }
 
 impl TitlebarButton {
@@ -123,6 +124,7 @@ impl TitlebarButton {
             Self::Minimize => "minimize",
             Self::Maximize => "maximize",
             Self::Close => "close",
+            Self::AppMenu => "appmenu",
         }
     }
 
@@ -131,6 +133,7 @@ impl TitlebarButton {
             "minimize" | "min" => Some(Self::Minimize),
             "maximize" | "max" => Some(Self::Maximize),
             "close" => Some(Self::Close),
+            "appmenu" => Some(Self::AppMenu),
             _ => None,
         }
     }
