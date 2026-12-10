@@ -79,5 +79,5 @@ pub fn send_frame_callbacks(
 }
 
 #[cfg(test)]
-#[path = "../tests/frames.rs"]
+#[path = "../../tests/frames.rs"]
 mod tests;

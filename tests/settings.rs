@@ -266,6 +266,7 @@ fn edge_snapping_and_pointer_settings_follow_schema_values() {
     assert!(updated.left_handed);
 }
 
+
 #[test]
 fn parses_fallback_color_as_normalized_rgb() {
     assert_eq!(

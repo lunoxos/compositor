@@ -12,6 +12,7 @@ use crate::{
     compositor::Lucompositor,
     core::{
         placement::{self, PlacementPolicy},
+        settings::TitlebarButton,
         window::{
             decoration::{
                 decoration_titlebar, uses_server_side_decorations, window_frame_size, window_inset,
@@ -19,6 +20,7 @@ use crate::{
             geometry::window_center,
         },
     },
+    frames::decoration::titlebar_layout,
 };
 
 impl Lucompositor {
@@ -200,6 +202,46 @@ impl Lucompositor {
                     .contains(pos)
             })
             .cloned()
+    }
+
+    pub(crate) fn titlebar_button_at(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(Window, TitlebarButton)> {
+        let settings = self.settings.titlebar();
+        self.space.elements().rev().find_map(|window| {
+            let toplevel = window.toplevel()?;
+            if self.fullscreen_windows.contains_key(toplevel.wl_surface())
+                || !uses_server_side_decorations(window)
+            {
+                return None;
+            }
+            let content = self.space.element_geometry(window)?;
+            let layout = titlebar_layout(decoration_titlebar(content), &settings);
+            layout
+                .buttons
+                .iter()
+                .find(|(_, rect)| rect.to_f64().contains(pos))
+                .map(|(button, _)| (window.clone(), *button))
+        })
+    }
+
+    pub(crate) fn activate_titlebar_button(&mut self, window: &Window, button: TitlebarButton) {
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
+        let surface = toplevel.wl_surface().clone();
+        match button {
+            TitlebarButton::Close => self.close_window(&surface),
+            TitlebarButton::Minimize => self.minimize_window(&surface),
+            TitlebarButton::Maximize => {
+                if self.maximized_windows.contains_key(&surface) {
+                    self.restore_maximized_window(&toplevel, None);
+                } else {
+                    self.maximize_window(&toplevel);
+                }
+            }
+        }
     }
 
     pub(crate) fn output_for_window(&self, window: &Window) -> Option<Output> {

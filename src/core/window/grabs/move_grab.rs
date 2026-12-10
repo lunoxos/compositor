@@ -377,5 +377,5 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/move_grab.rs"]
+#[path = "../../../../tests/move_grab.rs"]
 mod tests;

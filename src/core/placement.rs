@@ -88,5 +88,5 @@ fn clamp_into(
 }
 
 #[cfg(test)]
-#[path = "../tests/placement.rs"]
+#[path = "../../tests/placement.rs"]
 mod tests;

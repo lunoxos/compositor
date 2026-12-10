@@ -82,5 +82,5 @@ pub fn import_session_environment() {
 }
 
 #[cfg(test)]
-#[path = "../tests/spawn.rs"]
+#[path = "../../tests/spawn.rs"]
 mod tests;

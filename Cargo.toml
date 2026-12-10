@@ -2,12 +2,16 @@
 name = "lucompositor"
 version = "0.1.0"
 edition = "2024"
+autotests = false
 
 [dependencies]
 tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
 tracing = "0.1"
 bitflags = "2.2.1"
+cairo-rs = { version = "0.22", default-features = false }
 gio = "0.22"
+pango = "0.22"
+pangocairo = "0.22"
 smithay-drm-extras = { git = "https://github.com/Smithay/smithay", rev = "57e69728632a5bff49a1f278d5fc1559e847e57e", default-features = false }
 wayland-protocols = { version = "0.32", features = ["server", "staging", "unstable"] }
 

@@ -376,5 +376,5 @@ fn compute_resized_location(
 }
 
 #[cfg(test)]
-#[path = "../../../tests/resize_grab.rs"]
+#[path = "../../../../tests/resize_grab.rs"]
 mod tests;

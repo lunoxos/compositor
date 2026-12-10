@@ -20,5 +20,5 @@ pub(crate) use geometry::{
 pub use types::{FullscreenWindow, MAX_WORKSPACE_COUNT, MinimizedWindow, TileSide, TiledWindow};
 
 #[cfg(test)]
-#[path = "../../tests/window.rs"]
+#[path = "../../../tests/window.rs"]
 mod tests;

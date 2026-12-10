@@ -41,5 +41,5 @@ fn choose_backend(
 }
 
 #[cfg(test)]
-#[path = "../tests/backends.rs"]
+#[path = "../../tests/backends.rs"]
 mod tests;

@@ -174,5 +174,5 @@ pub(crate) fn serve_selection(mime_type: String, fd: std::os::fd::OwnedFd, data:
 }
 
 #[cfg(test)]
-#[path = "../tests/clipboard.rs"]
+#[path = "../../tests/clipboard.rs"]
 mod tests;

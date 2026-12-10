@@ -2,7 +2,10 @@ use smithay::{
     backend::{
         drm::compositor::FrameFlags,
         renderer::{
-            element::{solid::SolidColorRenderElement, surface::WaylandSurfaceRenderElement},
+            element::{
+                memory::MemoryRenderBufferRenderElement, solid::SolidColorRenderElement,
+                surface::WaylandSurfaceRenderElement,
+            },
             gles::GlesRenderer,
         },
     },
@@ -18,7 +21,7 @@ use crate::{
     frames::{
         RepaintOutcome,
         cursor::{CursorRenderElement, render_cursor_elements},
-        decoration::decoration_elements,
+        decoration::{DecorationElement, decoration_elements},
         frame_clear_color,
     },
 };
@@ -29,7 +32,8 @@ smithay::backend::renderer::element::render_elements! {
     pub(super) TtyRenderElement<=GlesRenderer>;
     Space=SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
     Cursor=CursorRenderElement<GlesRenderer>,
-    Decoration=SolidColorRenderElement,
+    Border=SolidColorRenderElement,
+    Titlebar=MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 
 impl std::fmt::Debug for TtyRenderElement {
@@ -37,7 +41,8 @@ impl std::fmt::Debug for TtyRenderElement {
         match self {
             Self::Space(element) => f.debug_tuple("Space").field(element).finish(),
             Self::Cursor(element) => f.debug_tuple("Cursor").field(element).finish(),
-            Self::Decoration(element) => f.debug_tuple("Decoration").field(element).finish(),
+            Self::Border(element) => f.debug_tuple("Border").field(element).finish(),
+            Self::Titlebar(element) => f.debug_tuple("Titlebar").field(element).finish(),
             Self::_GenericCatcher(_) => unreachable!(),
         }
     }
@@ -92,11 +97,12 @@ pub(super) fn render_output_frame(
     };
 
     if fullscreen_space.is_none() {
-        elements.extend(
-            decoration_elements(state, output)
-                .into_iter()
-                .map(TtyRenderElement::from),
-        );
+        elements.extend(decoration_elements(state, renderer, output).into_iter().map(
+            |element| match element {
+                DecorationElement::Border(element) => TtyRenderElement::Border(element),
+                DecorationElement::Titlebar(element) => TtyRenderElement::Titlebar(element),
+            },
+        ));
     }
 
     match drm_output.render_frame(renderer, &elements, clear_color, FrameFlags::DEFAULT) {

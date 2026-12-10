@@ -8,8 +8,11 @@ use crate::compositor::Lucompositor;
 impl XdgDecorationHandler for Lucompositor {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
         toplevel.with_pending_state(|state| {
-            state.decoration_mode = Some(Mode::ClientSide);
+            state.decoration_mode = Some(Mode::ServerSide);
         });
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
     }
 
     fn request_mode(&mut self, toplevel: ToplevelSurface, mode: Mode) {
@@ -30,5 +33,12 @@ impl XdgDecorationHandler for Lucompositor {
         }
     }
 
-    fn decoration_destroyed(&mut self, _toplevel: ToplevelSurface) {}
+    fn decoration_destroyed(&mut self, toplevel: ToplevelSurface) {
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(Mode::ClientSide);
+        });
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
+    }
 }

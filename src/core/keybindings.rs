@@ -307,5 +307,5 @@ fn invalid_shortcut(name: &str, value: &str, reason: &str) -> io::Error {
 }
 
 #[cfg(test)]
-#[path = "../tests/keybindings.rs"]
+#[path = "../../tests/keybindings.rs"]
 mod tests;

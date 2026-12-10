@@ -224,18 +224,22 @@ impl Lucompositor {
                 let button_state = event.state();
 
                 let over_panel = self.layer_surface_under(pointer.current_location()).is_some();
-                let pressed_window = (ButtonState::Pressed == button_state
+                let press_on_decoration = (ButtonState::Pressed == button_state
                     && !pointer.is_grabbed()
                     && !over_panel)
                     .then(|| pointer.current_location())
+                    .filter(|location| self.surface_under(*location).is_none());
+                if let Some((window, titlebar_button)) = press_on_decoration
+                    .and_then(|location| self.titlebar_button_at(location))
+                {
+                    self.focus_window_from_pointer(window.clone(), serial);
+                    self.activate_titlebar_button(&window, titlebar_button);
+                } else if let Some((window, location)) = press_on_decoration
                     .and_then(|location| {
-                        if self.surface_under(location).is_some() {
-                            return None;
-                        }
                         self.titlebar_window_at(location)
                             .map(|window| (window, location))
-                    });
-                if let Some((window, location)) = pressed_window {
+                    })
+                {
                     let Some(toplevel) = window.toplevel() else {
                         return;
                     };
@@ -453,5 +457,5 @@ pub(crate) fn outputs_bounding_box(
 }
 
 #[cfg(test)]
-#[path = "../tests/input.rs"]
+#[path = "../../tests/input.rs"]
 mod tests;

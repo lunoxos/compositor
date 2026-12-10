@@ -4,7 +4,10 @@ use smithay::{
     backend::{
         renderer::{
             damage::OutputDamageTracker,
-            element::{solid::SolidColorRenderElement, surface::WaylandSurfaceRenderElement},
+            element::{
+                memory::MemoryRenderBufferRenderElement, solid::SolidColorRenderElement,
+                surface::WaylandSurfaceRenderElement,
+            },
             gles::GlesRenderer,
         },
         winit::{self, WinitEvent},
@@ -22,7 +25,7 @@ use crate::{
     compositor::Lucompositor,
     frames::{
         cursor::{CursorRenderElement, render_cursor_elements},
-        decoration::decoration_elements,
+        decoration::{DecorationElement, decoration_elements},
         frame_clear_color, send_frame_callbacks,
     },
 };
@@ -30,7 +33,8 @@ use crate::{
 smithay::backend::renderer::element::render_elements! {
     WinitOverlayElement<=GlesRenderer>;
     Cursor=CursorRenderElement<GlesRenderer>,
-    Decoration=SolidColorRenderElement,
+    Border=SolidColorRenderElement,
+    Titlebar=MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 
 smithay::backend::renderer::element::render_elements! {
@@ -105,9 +109,6 @@ pub fn init_winit(
                     return;
                 };
                 let fullscreen_space = state.fullscreen_space_for_output(&output);
-                let render_spaces = fullscreen_space
-                    .as_ref()
-                    .map_or_else(|| vec![&state.space], |space| vec![space]);
                 let clear_color = frame_clear_color(fullscreen_space.is_some(), fallback_color);
                 let damage = {
                     let (renderer, mut framebuffer) = match backend.bind() {
@@ -140,13 +141,23 @@ pub fn init_winit(
                         .collect();
                     let decoration_overlays: Vec<WinitOverlayElement> =
                         if fullscreen_space.is_none() {
-                            decoration_elements(state, &output)
+                            decoration_elements(state, renderer, &output)
                                 .into_iter()
-                                .map(WinitOverlayElement::Decoration)
+                                .map(|element| match element {
+                                    DecorationElement::Border(element) => {
+                                        WinitOverlayElement::Border(element)
+                                    }
+                                    DecorationElement::Titlebar(element) => {
+                                        WinitOverlayElement::Titlebar(element)
+                                    }
+                                })
                                 .collect()
                         } else {
                             Vec::new()
                         };
+                    let render_spaces = fullscreen_space
+                        .as_ref()
+                        .map_or_else(|| vec![&state.space], |space| vec![space]);
                     let space_elements = match space_render_elements::<_, Window, _>(
                         renderer,
                         render_spaces,

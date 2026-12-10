@@ -50,10 +50,18 @@ pub fn decorated_frame_size(content_size: Size<i32, Logical>) -> Size<i32, Logic
 }
 
 pub(crate) fn uses_server_side_decorations(window: &Window) -> bool {
-    window
-        .toplevel()
-        .and_then(|toplevel| toplevel.with_pending_state(|state| state.decoration_mode))
-        .is_some_and(|mode| mode == Mode::ServerSide)
+    let Some(toplevel) = window.toplevel() else {
+        return false;
+    };
+    let committed = toplevel.with_committed_state(|state| state.and_then(|state| state.decoration_mode));
+    if let Some(mode) = committed {
+        return mode == Mode::ServerSide;
+    }
+    let mut mode = None;
+    toplevel.with_pending_state(|state| {
+        mode = state.decoration_mode;
+    });
+    mode == Some(Mode::ServerSide)
 }
 
 pub(crate) fn window_inset(window: &Window) -> Point<i32, Logical> {
