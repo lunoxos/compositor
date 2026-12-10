@@ -11,10 +11,9 @@ install:
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/lunox-session $(DESTDIR)$(PREFIX)/share/wayland-sessions/lunox.desktop
 
-# Run as your own user, not with sudo: it writes into your home directory.
 install-dev:
 	install -d '$(CONFIG_DIR)'
-	sed -e 's|@DEV_ROOT@|$(DEV_ROOT)|g' -e 's|@SESSION_DIR@|$(CURDIR)|g' session.env.in > '$(CONFIG_DIR)/session.env'
+	sed -e 's|@DEV_ROOT@|$(DEV_ROOT)|g' session.env.in > '$(CONFIG_DIR)/session.env'
 	@echo "wrote $(CONFIG_DIR)/session.env"
 
 .PHONY: install uninstall install-dev

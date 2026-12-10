@@ -152,7 +152,6 @@ impl WaylandDndGrabHandler for Lucompositor {
                 ptr.set_grab(self, grab, serial, Focus::Keep);
             }
             GrabType::Touch => {
-                // lucompositor lacks touch handling
                 source.cancel();
             }
         }

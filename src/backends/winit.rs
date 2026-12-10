@@ -94,7 +94,6 @@ pub fn init_winit(
                 for layer in layer_map.layers() {
                     layer.layer_surface().send_configure();
                 }
-                // The resize below locks the layer map again.
                 drop(layer_map);
 
                 state.resize_maximized_windows_for_output(&output);
@@ -160,7 +159,6 @@ pub fn init_winit(
                             return;
                         }
                     };
-                    // Front-to-back: cursor, windows and panels, then decorations behind them.
                     let mut render_elements: Vec<WinitRenderElement> = cursor_overlays
                         .into_iter()
                         .map(WinitRenderElement::Overlay)
@@ -192,7 +190,6 @@ pub fn init_winit(
                 send_frame_callbacks(state, &output, Some(Duration::ZERO));
                 let _ = state.display_handle.flush_clients();
 
-                // Ask for redraw to schedule new frame.
                 backend.window().request_redraw();
             }
             WinitEvent::CloseRequested => {

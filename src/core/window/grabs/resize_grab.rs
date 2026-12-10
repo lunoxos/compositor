@@ -1,7 +1,3 @@
-//! Resize grab is the state of a compositor during which a client window is being resized.
-//!
-//! Usually whenever a user clicks on an app's border and starts dragging, the compositor
-//! enters a `ResizeSurfaceGrab` state.
 
 use std::cell::RefCell;
 
@@ -89,7 +85,6 @@ impl PointerGrab<Lucompositor> for ResizeSurfaceGrab {
         _focus: Option<(WlSurface, Point<f64, Logical>)>,
         event: &MotionEvent,
     ) {
-        // While the grab is active, no client has pointer focus.
         handle.motion(data, None, event);
 
         let delta = event.location - self.start_data.location;
@@ -136,12 +131,9 @@ impl PointerGrab<Lucompositor> for ResizeSurfaceGrab {
     ) {
         handle.button(data, event);
 
-        // The button is a button code as defined in the
-        // Linux kernel's linux/input-event-codes.h header file, e.g. BTN_LEFT.
         const BTN_LEFT: u32 = 0x110;
 
         if !handle.current_pressed().contains(&BTN_LEFT) {
-            // No more buttons are pressed, release the grab.
             handle.unset_grab(self, data, event.serial, event.time, true);
 
             if let Some(xdg) = self.window.toplevel() {
@@ -254,23 +246,16 @@ impl PointerGrab<Lucompositor> for ResizeSurfaceGrab {
     fn unset(&mut self, _data: &mut Lucompositor) {}
 }
 
-/// State of the resize operation.
-///
-/// It is stored inside of WlSurface,
-/// and can be accessed using [`ResizeSurfaceState::with`]
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Default)]
 enum ResizeSurfaceState {
     #[default]
     Idle,
     Resizing {
         edges: ResizeEdge,
-        /// The initial window size and location.
         initial_rect: Rectangle<i32, Logical>,
     },
-    /// Resize is done, we are now waiting for last commit, to do the final move
     WaitingForLastCommit {
         edges: ResizeEdge,
-        /// The initial window size and location.
         initial_rect: Rectangle<i32, Logical>,
     },
 }
@@ -295,7 +280,6 @@ impl ResizeSurfaceState {
         match *self {
             Self::Resizing { edges, initial_rect } => Some((edges, initial_rect)),
             Self::WaitingForLastCommit { edges, initial_rect } => {
-                // The resize is done, let's go back to idle
                 *self = Self::Idle;
 
                 Some((edges, initial_rect))
@@ -305,7 +289,6 @@ impl ResizeSurfaceState {
     }
 }
 
-/// Should be called on `WlSurface::commit`
 pub fn handle_commit(space: &mut Space<Window>, surface: &WlSurface) -> Option<()> {
     let window = space
         .elements()
@@ -332,7 +315,6 @@ pub fn handle_commit(space: &mut Space<Window>, surface: &WlSurface) -> Option<(
     }
 
     if new_loc.x.is_some() || new_loc.y.is_some() {
-        // If TOP or LEFT side of the window got resized, we have to move it
         space.map_element(window, window_loc, false);
     }
 
@@ -394,46 +376,5 @@ fn compute_resized_location(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        ResizeEdge, ResizeSurfaceState, compute_resized_location, compute_resized_size,
-    };
-    use smithay::utils::{Point, Rectangle, Size};
-
-    #[test]
-    fn resizes_and_clamps_within_min_and_max_bounds() {
-        let size = compute_resized_size(
-            Size::from((400, 300)),
-            Point::from((-350.0, 500.0)),
-            ResizeEdge::BOTTOM_RIGHT,
-            Size::from((200, 150)),
-            Size::from((600, 500)),
-        );
-        assert_eq!(size, Size::from((200, 500)));
-    }
-
-    #[test]
-    fn adjusts_location_only_when_top_or_left_edges_resize() {
-        let initial_rect = Rectangle::new((100, 200).into(), (400, 300).into());
-        assert_eq!(
-            compute_resized_location(ResizeEdge::TOP_LEFT, initial_rect, (350, 250).into()),
-            Point::from((Some(150), Some(250)))
-        );
-        assert_eq!(
-            compute_resized_location(ResizeEdge::BOTTOM_RIGHT, initial_rect, (500, 400).into()),
-            Point::from((None, None))
-        );
-    }
-
-    #[test]
-    fn resize_surface_state_resets_after_waiting_for_last_commit() {
-        let initial_rect = Rectangle::new((10, 20).into(), (300, 200).into());
-        let mut state = ResizeSurfaceState::WaitingForLastCommit {
-            edges: ResizeEdge::LEFT,
-            initial_rect,
-        };
-        assert_eq!(state.commit(), Some((ResizeEdge::LEFT, initial_rect)));
-        assert_eq!(state, ResizeSurfaceState::Idle);
-        assert_eq!(state.commit(), None);
-    }
-}
+#[path = "../../../tests/resize_grab.rs"]
+mod tests;

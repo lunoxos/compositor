@@ -1,7 +1,3 @@
-//! Move grab is the state of a compositor during which a client window is being dragged around.
-//!
-//! Usually whenever a user clicks on an app's titlebar and starts dragging, the compositor
-//! enters a `MoveSurfaceGrab` state.
 
 use smithay::{
     desktop::Window,
@@ -157,7 +153,6 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
         _focus: Option<(WlSurface, Point<f64, Logical>)>,
         event: &MotionEvent,
     ) {
-        // While the grab is active, no client has pointer focus.
         handle.motion(data, None, event);
 
         let delta = event.location - self.start_data.location;
@@ -223,7 +218,6 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
         let inset = window_inset(&self.window);
         let new_location = if let Some(area) = area {
             let threshold = data.settings.drag_threshold() as f64;
-            // Clamp the decorated frame, not the content, so the titlebar stays reachable.
             let (clamped, snap) = clamp_window_drag(
                 raw_location - inset.to_f64(),
                 delta,
@@ -266,12 +260,9 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
     ) {
         handle.button(data, event);
 
-        // The button is a button code as defined in the
-        // Linux kernel's linux/input-event-codes.h header file, e.g. BTN_LEFT.
         const BTN_LEFT: u32 = 0x110;
 
         if !handle.current_pressed().contains(&BTN_LEFT) {
-            // No more buttons are pressed, release the grab.
             handle.unset_grab(self, data, event.serial, event.time, true);
             if self.started && data.settings.edge_snapping() {
                 let toplevel = self.window.toplevel().cloned();
@@ -386,133 +377,5 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{EdgeResistance, EdgeSnap, clamp_window_drag};
-    use smithay::utils::{Point, Rectangle, Size};
-
-    #[test]
-    fn stops_at_edge_until_drag_threshold_is_met_then_breaks_free() {
-        let area = Rectangle::new((0, 48).into(), (1280, 672).into());
-        let win_size = Size::from((500, 400));
-        let mut resistance = EdgeResistance::default();
-
-        // Pushing 20px past the left edge (< 38px threshold): sticks at x = 0 and primes Left snap.
-        let (loc, snap) = clamp_window_drag(
-            Point::from((-20.0, 100.0)),
-            Point::from((-120.0, 0.0)),
-            win_size,
-            area,
-            38.0,
-            &mut resistance,
-        );
-        assert_eq!(loc, Point::from((0, 100)));
-        assert_eq!(snap, Some(EdgeSnap::Left));
-
-        // Pushing 38px past the left edge (>= 38px threshold): breaks out off-screen and clears snap.
-        let (loc, snap) = clamp_window_drag(
-            Point::from((-38.0, 100.0)),
-            Point::from((-138.0, 0.0)),
-            win_size,
-            area,
-            38.0,
-            &mut resistance,
-        );
-        assert_eq!(loc, Point::from((-38, 100)));
-        assert_eq!(snap, None);
-
-        // Pulling slightly back right while still off-screen stays off-screen until back inside.
-        let (loc, snap) = clamp_window_drag(
-            Point::from((-10.0, 100.0)),
-            Point::from((-110.0, 0.0)),
-            win_size,
-            area,
-            38.0,
-            &mut resistance,
-        );
-        assert_eq!(loc, Point::from((-10, 100)));
-        assert_eq!(snap, None);
-
-        // Returning inside resets resistance so pushing left again sticks at 0.
-        let (loc, _) = clamp_window_drag(
-            Point::from((10.0, 100.0)),
-            Point::from((-90.0, 0.0)),
-            win_size,
-            area,
-            38.0,
-            &mut resistance,
-        );
-        assert_eq!(loc, Point::from((10, 100)));
-
-        let (loc, snap) = clamp_window_drag(
-            Point::from((-10.0, 100.0)),
-            Point::from((-110.0, 0.0)),
-            win_size,
-            area,
-            38.0,
-            &mut resistance,
-        );
-        assert_eq!(loc, Point::from((0, 100)));
-        assert_eq!(snap, Some(EdgeSnap::Left));
-    }
-
-    #[test]
-    fn stops_at_top_and_right_edges_and_resists_bottom_edge() {
-        let area = Rectangle::new((0, 48).into(), (1280, 672).into());
-        let win_size = Size::from((500, 400));
-        let mut resistance = EdgeResistance::default();
-
-        // Top edge (48) stops and primes Top snap.
-        let (loc, snap) = clamp_window_drag(
-            Point::from((200.0, 30.0)),
-            Point::from((0.0, -50.0)),
-            win_size,
-            area,
-            38.0,
-            &mut resistance,
-        );
-        assert_eq!(loc, Point::from((200, 48)));
-        assert_eq!(snap, Some(EdgeSnap::Top));
-
-        // Right edge (1280 - 500 = 780) stops and primes Right snap.
-        let (loc, snap) = clamp_window_drag(
-            Point::from((795.0, 120.0)),
-            Point::from((50.0, 0.0)),
-            win_size,
-            area,
-            38.0,
-            &mut resistance,
-        );
-        assert_eq!(loc, Point::from((780, 120)));
-        assert_eq!(snap, Some(EdgeSnap::Right));
-
-        // Bottom edge (48 + 672 - 400 = 320) resists moving off-screen without snapping.
-        let (loc, snap) = clamp_window_drag(
-            Point::from((200.0, 340.0)),
-            Point::from((0.0, 50.0)),
-            win_size,
-            area,
-            38.0,
-            &mut resistance,
-        );
-        assert_eq!(loc, Point::from((200, 320)));
-        assert_eq!(snap, None);
-    }
-
-    #[test]
-    fn unmaximizing_horizontally_at_top_edge_does_not_prime_top_snap() {
-        let area = Rectangle::new((0, 48).into(), (1280, 672).into());
-        let win_size = Size::from((500, 400));
-        let mut resistance = EdgeResistance::default();
-
-        let (loc, snap) = clamp_window_drag(
-            Point::from((340.0, 48.0)),
-            Point::from((40.0, 0.0)),
-            win_size,
-            area,
-            38.0,
-            &mut resistance,
-        );
-        assert_eq!(loc, Point::from((340, 48)));
-        assert_eq!(snap, None);
-    }
-}
+#[path = "../../../tests/move_grab.rs"]
+mod tests;

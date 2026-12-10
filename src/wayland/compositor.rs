@@ -96,7 +96,6 @@ impl CompositorHandler for Lucompositor {
             });
         }
 
-        // Handle layer surface commits and send the initial configure after the first commit.
         let mut zone_changed_on = None;
         for output in self.space.outputs() {
             let mut map = layer_map_for_output(output);
@@ -126,7 +125,6 @@ impl CompositorHandler for Lucompositor {
                 break;
             }
         }
-        // A panel appeared or resized: keep maximized windows out of its way.
         if let Some(output) = zone_changed_on {
             self.resize_maximized_windows_for_output(&output);
         }

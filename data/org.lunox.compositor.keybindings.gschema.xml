@@ -1,6 +1,4 @@
 <schemalist>
-  <!-- Every key holds a list of shortcuts, so an action can have several. An empty list unbinds it.
-       Shortcuts look like '<Super><Shift>q': modifiers Super, Ctrl, Alt, Shift, then a key name. -->
   <schema id="org.lunox.compositor.keybindings" path="/org/lunox/compositor/keybindings/">
     <key name="terminal" type="as">
       <default>['&lt;Super&gt;Return']</default>
@@ -126,18 +124,12 @@
       <default>['&lt;Ctrl&gt;&lt;Alt&gt;BackSpace']</default>
       <summary>End the session</summary>
     </key>
-    <key name="rebuild" type="as">
-      <default>['&lt;Super&gt;r']</default>
-      <summary>Rebuild and restart the compositor (development)</summary>
-    </key>
     <key name="custom-list" type="as">
       <default>[]</default>
       <summary>Ids of the custom keybindings</summary>
       <description>Each id names a custom-keybinding stored at /org/lunox/compositor/keybindings/custom-keybindings/ID/. Ids may only use letters, digits, '-' and '_'.</description>
     </key>
   </schema>
-
-  <!-- Relocatable: one instance per id listed in custom-list. -->
   <schema id="org.lunox.compositor.keybindings.custom-keybinding">
     <key name="name" type="s">
       <default>''</default>

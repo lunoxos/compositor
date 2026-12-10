@@ -7,9 +7,9 @@ use std::{
 use smithay::{
     backend::{
         renderer::element::memory::MemoryRenderBuffer,
-        session::{Session, libseat::LibSeatSession},
+        session::libseat::LibSeatSession,
     },
-    desktop::{PopupGrab, PopupManager, Space, Window, WindowSurfaceType, layer_map_for_output},
+    desktop::{PopupGrab, PopupManager, Space, Window, WindowSurfaceType},
     input::{
         Seat, SeatState,
         keyboard::{Keycode, XkbConfig},
@@ -17,7 +17,7 @@ use smithay::{
     },
     reexports::{
         calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction, generic::Generic},
-        input::{AccelProfile, Device as LibinputDevice},
+        input::Device as LibinputDevice,
         wayland_server::{
             Display, DisplayHandle,
             backend::{ClientData, ClientId, DisconnectReason},
@@ -44,10 +44,7 @@ use smithay::{
 
 use crate::{
     core::{
-        settings::{
-            CompositorSettings, FractionalScalingMode, KeyboardSettings, OutputScaleSettings,
-            PointerAccelProfile, PointerSettings,
-        },
+        settings::{CompositorSettings, KeyboardSettings, OutputScaleSettings, PointerSettings},
         window::{FullscreenWindow, MinimizedWindow, TiledWindow},
     },
     compositor::switcher::SwitcherState,
@@ -67,7 +64,6 @@ pub struct Lucompositor {
     pub space: Space<Window>,
     pub loop_signal: LoopSignal,
 
-    // Smithay State
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub decoration_state: XdgDecorationState,
@@ -82,14 +78,11 @@ pub struct Lucompositor {
     pub primary_selection_state: PrimarySelectionState,
     pub popups: PopupManager,
     pub popup_grab: Option<PopupGrab<Lucompositor>>,
-    /// The window to give keyboard focus back to when a panel popup (the app menu) closes.
     pub popup_return_focus: Option<WlSurface>,
 
     pub seat: Seat<Self>,
     pub shortcut_keys: HashSet<Keycode>,
-    /// New windows still waiting for their first buffer, so their size is unknown.
     pub pending_placement: HashSet<WlSurface>,
-    /// Windows cascaded so far; picks the next cascade position.
     pub cascade_index: usize,
     pub maximized_windows: HashMap<WlSurface, Rectangle<i32, Logical>>,
     pub tiled_windows: HashMap<WlSurface, TiledWindow>,
@@ -101,7 +94,6 @@ pub struct Lucompositor {
     pub settings: CompositorSettings,
     pub cursor_status: CursorImageStatus,
     pub cursor_buffer: MemoryRenderBuffer,
-    pub rebuild_requested: bool,
     pub(crate) pending_clipboard_mime: Option<String>,
     pub(crate) clipboard_capture: Option<ClipboardCapture>,
     pub window_mru: Vec<WlSurface>,
@@ -115,24 +107,6 @@ pub struct Lucompositor {
     pub libinput_devices: Vec<LibinputDevice>,
     pub applied_pointer: PointerSettings,
     pub applied_output_scale: OutputScaleSettings,
-}
-
-fn apply_pointer_settings(device: &mut LibinputDevice, settings: PointerSettings) {
-    if device.config_tap_finger_count() > 0 {
-        let _ = device.config_tap_set_enabled(settings.tap_to_click);
-    }
-    if device.config_scroll_has_natural_scroll() {
-        let _ = device.config_scroll_set_natural_scroll_enabled(settings.natural_scroll);
-    }
-    if device.config_accel_is_available() {
-        let profile = match settings.accel_profile {
-            PointerAccelProfile::Adaptive => AccelProfile::Adaptive,
-            PointerAccelProfile::Flat => AccelProfile::Flat,
-        };
-        let _ = device.config_accel_set_profile(profile);
-        let _ = device.config_accel_set_speed(settings.speed);
-    }
-    let _ = device.config_left_handed_set(settings.left_handed);
 }
 
 impl Lucompositor {
@@ -167,7 +141,6 @@ impl Lucompositor {
 
         let dh = display.handle();
 
-        // Initialize protocols needed for displaying windows.
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         let decoration_state = XdgDecorationState::new::<Self>(&dh);
@@ -182,16 +155,12 @@ impl Lucompositor {
 
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
 
-        // Data device is responsible for clipboard and drag-and-drop.
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
 
-        // A seat is a group of keyboards, pointer and touch devices.
-        // A seat typically has a pointer and maintains a keyboard focus and a pointer focus.
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "winit");
 
-        // Notify clients that we have a keyboard; hotplug tracking is future work.
         let pointer_settings = settings.pointer();
         let output_scale_settings = settings.output_scale_settings();
         let keyboard_settings = settings.keyboard();
@@ -215,13 +184,10 @@ impl Lucompositor {
             )?;
         }
 
-        // Notify clients that we have a pointer (mouse).
         seat.add_pointer();
 
-        // A space represents a two-dimensional plane where Windows and Outputs are mapped.
         let space = Space::default();
 
-        // Setup a Wayland socket (skipped in headless tests) and attach the display to the loop.
         let socket_name = if listen_socket {
             Self::init_wayland_listener(display, event_loop)?
         } else {
@@ -229,7 +195,6 @@ impl Lucompositor {
             OsString::from("wayland-test")
         };
 
-        // Get the loop signal, used to stop the event loop.
         let loop_signal = event_loop.get_signal();
 
         Ok(Self {
@@ -269,7 +234,6 @@ impl Lucompositor {
             settings,
             cursor_status: CursorImageStatus::default_named(),
             cursor_buffer: default_pointer_buffer(),
-            rebuild_requested: false,
             pending_clipboard_mime: None,
             clipboard_capture: None,
             window_mru: Vec::new(),
@@ -286,134 +250,10 @@ impl Lucompositor {
         })
     }
 
-    pub(crate) fn sync_keyboard_settings(&mut self) {
-        let desired = self.settings.keyboard();
-        if desired == self.applied_keyboard {
-            return;
-        }
-        let Some(keyboard) = self.seat.get_keyboard() else {
-            return;
-        };
-
-        let xkb_changed = desired.model != self.applied_keyboard.model
-            || desired.layout != self.applied_keyboard.layout
-            || desired.variant != self.applied_keyboard.variant
-            || desired.options != self.applied_keyboard.options;
-        let repeat_changed = desired.repeat_delay != self.applied_keyboard.repeat_delay
-            || desired.repeat_rate != self.applied_keyboard.repeat_rate;
-
-        if xkb_changed {
-            let xkb = XkbConfig {
-                model: &desired.model,
-                layout: &desired.layout,
-                variant: &desired.variant,
-                options: desired.options.clone(),
-                ..Default::default()
-            };
-            if let Err(error) = keyboard.set_xkb_config(self, xkb) {
-                tracing::warn!(?error, "failed to update XKB keyboard settings");
-            }
-        }
-        if repeat_changed {
-            keyboard.change_repeat_info(desired.repeat_rate, desired.repeat_delay);
-        }
-        self.applied_keyboard = desired;
-    }
-
-    pub(crate) fn cycle_keyboard_layout(&mut self) {
-        if let Some(keyboard) = self.seat.get_keyboard() {
-            keyboard.with_xkb_state(self, |mut context| {
-                context.cycle_next_layout();
-            });
-        }
-    }
-
-    pub(crate) fn switch_vt(&mut self, vt: i32) {
-        if !self.settings.allow_vt_switching() {
-            tracing::debug!(vt, "VT switching is disabled by settings");
-            return;
-        }
-        if self.session.is_none() {
-            return;
-        }
-        self.cancel_window_switcher();
-        if let Some(session) = self.session.as_mut()
-            && let Err(error) = session.change_vt(vt)
-        {
-            tracing::warn!(vt, ?error, "failed to switch VT");
-        }
-    }
-
-    pub(crate) fn register_libinput_device(&mut self, mut device: LibinputDevice) {
-        apply_pointer_settings(&mut device, self.applied_pointer);
-        if !self.libinput_devices.contains(&device) {
-            self.libinput_devices.push(device);
-        }
-    }
-
-    pub(crate) fn unregister_libinput_device(&mut self, device: &LibinputDevice) {
-        self.libinput_devices.retain(|candidate| candidate != device);
-    }
-
-    pub(crate) fn sync_pointer_settings(&mut self) {
-        let desired = self.settings.pointer();
-        if desired == self.applied_pointer {
-            return;
-        }
-        for device in &mut self.libinput_devices {
-            apply_pointer_settings(device, desired);
-        }
-        self.applied_pointer = desired;
-    }
-
-    pub(crate) fn sync_output_scale(&mut self) {
-        let desired = self.settings.output_scale_settings();
-        if desired == self.applied_output_scale {
-            return;
-        }
-        if !desired.enable_fractional_scaling
-            && (desired.requested_scale - desired.effective_scale).abs() > 1e-6
-        {
-            tracing::warn!(
-                requested = desired.requested_scale,
-                fallback = desired.effective_scale,
-                "fractional scaling disabled with non-integer output-scale; falling back to default scale"
-            );
-        }
-        if desired.enable_fractional_scaling
-            && desired.mode == FractionalScalingMode::ScaleUp
-            && (desired.effective_scale - desired.effective_scale.round()).abs() > 1e-6
-        {
-            tracing::debug!(
-                scale = desired.effective_scale,
-                non_fractional_scale = desired.non_fractional_scale(),
-                "fractional-scaling-mode=scale-up configured; native Wayland clients use wp_fractional_scale_v1 while Smithay wl_output integer scale remains scale-down"
-            );
-        }
-
-        let scale = desired.smithay_scale();
-        let preferred = desired.preferred_client_scale();
-        let outputs: Vec<_> = self.space.outputs().cloned().collect();
-        for output in &outputs {
-            output.change_current_state(None, None, Some(scale), None);
-            let mut layer_map = layer_map_for_output(output);
-            layer_map.arrange();
-            for layer in layer_map.layers() {
-                layer.layer_surface().send_configure();
-            }
-            drop(layer_map);
-            self.resize_maximized_windows_for_output(output);
-        }
-
-        self.applied_output_scale = desired;
-        self.update_fractional_scales_for_all_surfaces(preferred);
-    }
-
     fn init_wayland_listener(
         display: Display<Lucompositor>,
         event_loop: &mut EventLoop<Self>,
     ) -> Result<OsString, Box<dyn std::error::Error>> {
-        // Creates a new listening socket, automatically choosing the next available `wayland` socket name.
         let listening_socket = ListeningSocketSource::new_auto()?;
 
         let socket_name = listening_socket.socket_name().to_os_string();
@@ -438,11 +278,9 @@ impl Lucompositor {
         display: Display<Lucompositor>,
         event_loop: &mut EventLoop<Self>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Add the display itself to the event loop so client events are dispatched.
         event_loop.handle().insert_source(
             Generic::new(display, Interest::READ, Mode::Level),
             |_, display, state| {
-                // Safety: we don't drop the display
                 if let Err(error) = unsafe { display.get_mut().dispatch_clients(state) } {
                     tracing::error!(?error, "failed to dispatch Wayland clients");
                     state.loop_signal.stop();
@@ -453,7 +291,6 @@ impl Lucompositor {
         Ok(())
     }
 
-    /// The surface of a Top or Overlay layer surface (a panel) under `pos`, if any.
     pub fn layer_surface_under(
         &self,
         pos: Point<f64, Logical>,
@@ -489,12 +326,10 @@ impl Lucompositor {
     }
 
     pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
-        // Panels (Top and Overlay layers) take priority over windows.
         if let Some(hit) = self.layer_surface_under(pos) {
             return Some(hit);
         }
 
-        // Fall back to normal windows in Space.
         self.space.element_under(pos).and_then(|(window, location)| {
             window
                 .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
@@ -503,8 +338,6 @@ impl Lucompositor {
     }
 }
 
-/// Data associated with a wayland client that connects to Lucompositor.
-/// One instance of this type per client.
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,

@@ -21,7 +21,6 @@ impl WlrLayerShellHandler for Lucompositor {
         layer: Layer,
         namespace: String,
     ) {
-        // Honor an explicit output; otherwise use the output under the pointer.
         let output = match output {
             Some(requested_output) => self
                 .space
@@ -42,10 +41,8 @@ impl WlrLayerShellHandler for Lucompositor {
             return;
         };
 
-        // Wrap the protocol surface in the desktop LayerSurface type.
         let desktop_surface = DesktopLayerSurface::new(surface.clone(), namespace.clone());
 
-        // Insert into the output's LayerMap.
         let mut map = layer_map_for_output(&output);
         if let Err(e) = map.map_layer(&desktop_surface) {
             tracing::warn!("failed to map layer surface: {:?}", e);
@@ -61,7 +58,6 @@ impl WlrLayerShellHandler for Lucompositor {
         );
     }
 
-    /// Popups of layer surfaces (a panel's menu) are tracked like window popups.
     fn new_popup(&mut self, _parent: LayerSurface, popup: PopupSurface) {
         self.unconstrain_popup(&popup);
         if let Err(error) = self.popups.track_popup(PopupKind::Xdg(popup)) {
@@ -70,7 +66,6 @@ impl WlrLayerShellHandler for Lucompositor {
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
-        // Find which output's map contains this surface and unmap it.
         let mut unmapped_from = None;
         for output in self.space.outputs() {
             let mut map = layer_map_for_output(output);
@@ -86,7 +81,6 @@ impl WlrLayerShellHandler for Lucompositor {
                 break;
             }
         }
-        // The panel is gone: maximized windows can use its space again.
         if let Some(output) = unmapped_from {
             self.resize_maximized_windows_for_output(&output);
         }

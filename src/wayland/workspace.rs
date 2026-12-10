@@ -17,15 +17,12 @@ use wayland_protocols::ext::workspace::v1::server::{
 
 use crate::compositor::Lucompositor;
 
-/// Data attached to an `ext_workspace_manager_v1` object.
 #[derive(Debug, Clone, Copy)]
 pub struct WorkspaceManagerData;
 
-/// Data attached to an `ext_workspace_group_handle_v1` object.
 #[derive(Debug, Clone, Copy)]
 pub struct WorkspaceGroupData;
 
-/// Data attached to an `ext_workspace_handle_v1` object.
 #[derive(Debug, Clone, Copy)]
 pub struct WorkspaceHandleData {
     index: usize,
@@ -91,8 +88,6 @@ impl WorkspaceState {
         };
 
         manager.workspace_group(&group);
-        // The compositor does not create or destroy workspaces at runtime, so it
-        // advertises no group capabilities.
         group.capabilities(GroupCapabilities::empty());
 
         let mut handles = Vec::with_capacity(count);
@@ -106,8 +101,6 @@ impl WorkspaceState {
             };
 
             manager.workspace(&workspace);
-            // Assign the workspace to the group before its properties so clients
-            // that only track workspaces through `workspace_enter` keep them.
             group.workspace_enter(&workspace);
             workspace.name((index + 1).to_string());
             workspace.coordinates((index as u32).to_ne_bytes().to_vec());
@@ -128,7 +121,6 @@ impl WorkspaceState {
         self.managers.push(manager);
     }
 
-    /// Tell every bound client which workspace is active now.
     pub fn notify_active(&mut self, active: usize) {
         self.managers.retain(|manager| manager.is_alive());
         for manager in &self.managers {
@@ -259,7 +251,6 @@ where
         _data_init: &mut DataInit<'_, D>,
     ) {
         match request {
-            // Not advertised in `GroupCapabilities`, so these are ignored.
             ext_workspace_group_handle_v1::Request::CreateWorkspace { .. } => {}
             ext_workspace_group_handle_v1::Request::Destroy => {
                 state.workspace_state().remove_group(group);
@@ -293,7 +284,6 @@ where
             ext_workspace_handle_v1::Request::Destroy => {
                 state.workspace_state().remove_workspace(workspace);
             }
-            // Deactivate/assign/remove are not advertised in `WorkspaceCapabilities`.
             _ => {}
         }
     }

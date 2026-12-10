@@ -1,0 +1,159 @@
+use smithay::{
+    backend::session::Session,
+    desktop::layer_map_for_output,
+    input::keyboard::XkbConfig,
+    reexports::input::{AccelProfile, Device as LibinputDevice},
+};
+
+use crate::{
+    compositor::Lucompositor,
+    core::settings::{FractionalScalingMode, PointerAccelProfile, PointerSettings},
+};
+
+fn apply_pointer_settings(device: &mut LibinputDevice, settings: PointerSettings) {
+    if device.config_tap_finger_count() > 0 {
+        let _ = device.config_tap_set_enabled(settings.tap_to_click);
+    }
+    if device.config_scroll_has_natural_scroll() {
+        let _ = device.config_scroll_set_natural_scroll_enabled(settings.natural_scroll);
+    }
+    if device.config_accel_is_available() {
+        let profile = match settings.accel_profile {
+            PointerAccelProfile::Adaptive => AccelProfile::Adaptive,
+            PointerAccelProfile::Flat => AccelProfile::Flat,
+        };
+        let _ = device.config_accel_set_profile(profile);
+        let _ = device.config_accel_set_speed(settings.speed);
+    }
+    let _ = device.config_left_handed_set(settings.left_handed);
+}
+
+impl Lucompositor {
+    pub(crate) fn sync_keyboard_settings(&mut self) {
+        let desired = self.settings.keyboard();
+        if desired == self.applied_keyboard {
+            return;
+        }
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+
+        let xkb_changed = desired.model != self.applied_keyboard.model
+            || desired.layout != self.applied_keyboard.layout
+            || desired.variant != self.applied_keyboard.variant
+            || desired.options != self.applied_keyboard.options;
+        let repeat_changed = desired.repeat_delay != self.applied_keyboard.repeat_delay
+            || desired.repeat_rate != self.applied_keyboard.repeat_rate;
+
+        if xkb_changed {
+            let xkb = XkbConfig {
+                model: &desired.model,
+                layout: &desired.layout,
+                variant: &desired.variant,
+                options: desired.options.clone(),
+                ..Default::default()
+            };
+            if let Err(error) = keyboard.set_xkb_config(self, xkb) {
+                tracing::warn!(?error, "failed to update XKB keyboard settings");
+            }
+        }
+        if repeat_changed {
+            keyboard.change_repeat_info(desired.repeat_rate, desired.repeat_delay);
+        }
+        self.applied_keyboard = desired;
+    }
+
+    pub fn quit_session(&mut self) {
+        tracing::info!("quit shortcut pressed; ending the session");
+        self.loop_signal.stop();
+    }
+
+    pub(crate) fn cycle_keyboard_layout(&mut self) {
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.with_xkb_state(self, |mut context| {
+                context.cycle_next_layout();
+            });
+        }
+    }
+
+    pub(crate) fn switch_vt(&mut self, vt: i32) {
+        if !self.settings.allow_vt_switching() {
+            tracing::debug!(vt, "VT switching is disabled by settings");
+            return;
+        }
+        if self.session.is_none() {
+            return;
+        }
+        self.cancel_window_switcher();
+        if let Some(session) = self.session.as_mut()
+            && let Err(error) = session.change_vt(vt)
+        {
+            tracing::warn!(vt, ?error, "failed to switch VT");
+        }
+    }
+
+    pub(crate) fn register_libinput_device(&mut self, mut device: LibinputDevice) {
+        apply_pointer_settings(&mut device, self.applied_pointer);
+        if !self.libinput_devices.contains(&device) {
+            self.libinput_devices.push(device);
+        }
+    }
+
+    pub(crate) fn unregister_libinput_device(&mut self, device: &LibinputDevice) {
+        self.libinput_devices.retain(|candidate| candidate != device);
+    }
+
+    pub(crate) fn sync_pointer_settings(&mut self) {
+        let desired = self.settings.pointer();
+        if desired == self.applied_pointer {
+            return;
+        }
+        for device in &mut self.libinput_devices {
+            apply_pointer_settings(device, desired);
+        }
+        self.applied_pointer = desired;
+    }
+
+    pub(crate) fn sync_output_scale(&mut self) {
+        let desired = self.settings.output_scale_settings();
+        if desired == self.applied_output_scale {
+            return;
+        }
+        if !desired.enable_fractional_scaling
+            && (desired.requested_scale - desired.effective_scale).abs() > 1e-6
+        {
+            tracing::warn!(
+                requested = desired.requested_scale,
+                fallback = desired.effective_scale,
+                "fractional scaling disabled with non-integer output-scale; falling back to default scale"
+            );
+        }
+        if desired.enable_fractional_scaling
+            && desired.mode == FractionalScalingMode::ScaleUp
+            && (desired.effective_scale - desired.effective_scale.round()).abs() > 1e-6
+        {
+            tracing::debug!(
+                scale = desired.effective_scale,
+                non_fractional_scale = desired.non_fractional_scale(),
+                "fractional-scaling-mode=scale-up configured; native Wayland clients use wp_fractional_scale_v1 while Smithay wl_output integer scale remains scale-down"
+            );
+        }
+
+        let scale = desired.smithay_scale();
+        let preferred = desired.preferred_client_scale();
+        let outputs: Vec<_> = self.space.outputs().cloned().collect();
+        for output in &outputs {
+            output.change_current_state(None, None, Some(scale), None);
+            let mut layer_map = layer_map_for_output(output);
+            layer_map.arrange();
+            for layer in layer_map.layers() {
+                layer.layer_surface().send_configure();
+            }
+            drop(layer_map);
+            self.resize_maximized_windows_for_output(output);
+        }
+
+        self.applied_output_scale = desired;
+        self.update_fractional_scales_for_all_surfaces(preferred);
+    }
+}

@@ -36,19 +36,7 @@ impl XdgShellHandler for Lucompositor {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        let (title, app_id) = with_states(surface.wl_surface(), |states| {
-            states
-                .data_map
-                .get::<XdgToplevelSurfaceData>()
-                .and_then(|data| data.lock().ok())
-                .map(|attributes| {
-                    (
-                        attributes.title.clone().unwrap_or_default(),
-                        attributes.app_id.clone().unwrap_or_default(),
-                    )
-                })
-                .unwrap_or_default()
-        });
+        let (title, app_id) = toplevel_metadata(surface.wl_surface()).unwrap_or_default();
         self.foreign_toplevel_state
             .new_toplevel::<Self>(surface.wl_surface().clone(), title, app_id);
 
@@ -199,7 +187,6 @@ impl XdgShellHandler for Lucompositor {
             }
         };
 
-        // A grab rooted at a panel (the app menu) starts from the window that has keyboard focus.
         let starts_panel_grab = self.window_for_surface(&root).is_none()
             && self.popup_grab.as_ref().is_none_or(|grab| grab.has_ended());
 
@@ -258,7 +245,6 @@ impl XdgShellHandler for Lucompositor {
                 && !keyboard.has_grab(serial)
                 && !keyboard.has_grab(previous_serial)
             {
-                // A dismissed popup's keyboard grab may remain until another input event.
                 keyboard.unset_grab(self);
             }
             keyboard.set_focus(self, grab.current_grab(), serial);
@@ -288,7 +274,6 @@ fn check_grab(
 ) -> Option<PointerGrabStartData<Lucompositor>> {
     let pointer = seat.get_pointer()?;
 
-    // Check that this surface has a click grab.
     if !pointer.has_grab(serial) {
         return None;
     }
@@ -296,7 +281,6 @@ fn check_grab(
     let start_data = pointer.grab_start_data()?;
 
     let (focus, _) = start_data.focus.as_ref()?;
-    // If the focus was for a different surface, ignore the request.
     if !focus.id().same_client_as(&surface.id()) {
         return None;
     }
@@ -304,9 +288,22 @@ fn check_grab(
     Some(start_data)
 }
 
-/// Should be called on `WlSurface::commit`
+pub(crate) fn toplevel_metadata(surface: &WlSurface) -> Option<(String, String)> {
+    with_states(surface, |states| {
+        states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()
+            .and_then(|data| data.lock().ok())
+            .map(|attributes| {
+                (
+                    attributes.title.clone().unwrap_or_default(),
+                    attributes.app_id.clone().unwrap_or_default(),
+                )
+            })
+    })
+}
+
 pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: &WlSurface) {
-    // Handle toplevel commits.
     if let Some(window) = space
         .elements()
         .find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface))
@@ -327,7 +324,6 @@ pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: 
         }
     }
 
-    // Handle popup commits.
     popups.commit(surface);
     if let Some(popup) = popups.find_popup(surface) {
         match popup {
@@ -355,11 +351,7 @@ impl Lucompositor {
             })
     }
 
-    /// When the outermost popup of a panel grab (the app menu) closes, give keyboard focus back
-    /// to the window that had it. Smithay would hand it to the panel, which takes no keyboard input.
     fn return_focus_after_panel_popup(&mut self, popup: &PopupSurface) {
-        // Smithay still counts the popup as active inside its destroy callback, so `has_ended()`
-        // cannot be used: check that the popup's parent is the panel and not another popup.
         let is_outermost = popup
             .get_parent_surface()
             .is_some_and(|parent| self.popups.find_popup(&parent).is_none());
@@ -370,7 +362,6 @@ impl Lucompositor {
             return;
         };
 
-        // A keyboard grab ignores focus changes until it has ended, so release it first.
         if let Some(grab) = self.popup_grab.take()
             && let Some(keyboard) = self.seat.get_keyboard()
             && keyboard.has_grab(grab.serial())
@@ -385,7 +376,6 @@ impl Lucompositor {
     }
 
     pub(crate) fn dismiss_popup_grab(&mut self, serial: Serial) {
-        // Whoever dismisses the grab (a click, a new focus) decides where focus goes next.
         self.popup_return_focus = None;
         let Some(mut grab) = self.popup_grab.take() else {
             return;
@@ -410,8 +400,6 @@ impl Lucompositor {
         }
     }
 
-    /// Where a popup's root surface (a window or a layer surface) is, and the output it is on,
-    /// both in global coordinates.
     fn popup_root_geometry(
         &self,
         root: &WlSurface,
@@ -442,7 +430,6 @@ impl Lucompositor {
             return;
         };
 
-        // The target geometry for the positioner should be relative to its parent's geometry.
         let mut target = output_geometry;
         target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
         target.loc -= root_geometry.loc;

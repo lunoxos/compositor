@@ -1,5 +1,5 @@
-pub mod rebuild;
 pub mod spawn;
+mod settings_sync;
 pub mod state;
 pub mod switcher;
 

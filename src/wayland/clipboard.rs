@@ -16,8 +16,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CLIPBOARD_SIZE: usize = 16 * 1024 * 1024;
 
-/// A clipboard payload cached by the compositor. The bytes are served verbatim
-/// for the MIME type they were captured as.
 #[derive(Clone, Debug)]
 pub struct ClipboardData {
     pub(crate) mime_type: String,
@@ -44,8 +42,6 @@ pub(crate) fn install(
     Ok(())
 }
 
-/// Pick the richest type we can serve verbatim, preferring plain text so that
-/// existing text-only consumers keep working.
 pub(crate) fn preferred_clipboard_mime(mime_types: &[String]) -> Option<String> {
     const PREFERRED: &[&str] = &[
         "text/plain;charset=utf-8",
@@ -165,40 +161,6 @@ fn capture_selection(state: &mut Lucompositor) {
     tracing::info!(byte_count, %mime_type, "cached copied clipboard data");
 }
 
-#[cfg(test)]
-mod tests {
-    use super::preferred_clipboard_mime;
-
-    #[test]
-    fn prefers_utf8_text_then_falls_back_to_any_type() {
-        let mime_types = vec![
-            "image/png".to_owned(),
-            "text/plain;charset=utf-8".to_owned(),
-        ];
-        assert_eq!(
-            preferred_clipboard_mime(&mime_types).as_deref(),
-            Some("text/plain;charset=utf-8")
-        );
-
-        let mime_types = vec!["application/x-custom".to_owned()];
-        assert_eq!(
-            preferred_clipboard_mime(&mime_types).as_deref(),
-            Some("application/x-custom")
-        );
-        assert_eq!(preferred_clipboard_mime(&[]), None);
-    }
-
-    #[test]
-    fn matches_mime_types_case_insensitively() {
-        let mime_types = vec!["TEXT/PLAIN".to_owned()];
-        assert_eq!(
-            preferred_clipboard_mime(&mime_types).as_deref(),
-            Some("TEXT/PLAIN")
-        );
-    }
-}
-
-/// Serve a cached clipboard payload to a client that requested it.
 pub(crate) fn serve_selection(mime_type: String, fd: std::os::fd::OwnedFd, data: &ClipboardData) {
     let bytes = data.bytes.clone();
     let byte_count = bytes.len();
@@ -210,3 +172,7 @@ pub(crate) fn serve_selection(mime_type: String, fd: std::os::fd::OwnedFd, data:
         }
     });
 }
+
+#[cfg(test)]
+#[path = "../tests/clipboard.rs"]
+mod tests;

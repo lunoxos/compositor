@@ -19,7 +19,6 @@ pub enum RepaintOutcome {
     Failed,
 }
 
-/// Invoke frame callbacks only when a repaint either submitted a frame or had no damage.
 pub fn post_repaint(outcome: RepaintOutcome, send_frame_callbacks: impl FnOnce()) {
     if matches!(
         outcome,
@@ -29,7 +28,6 @@ pub fn post_repaint(outcome: RepaintOutcome, send_frame_callbacks: impl FnOnce()
     }
 }
 
-/// Return black when a fullscreen window owns the output, or the configured fallback color.
 pub fn frame_clear_color(has_fullscreen: bool, fallback_color: [f32; 4]) -> [f32; 4] {
     if has_fullscreen {
         [0.0, 0.0, 0.0, 1.0]
@@ -38,7 +36,6 @@ pub fn frame_clear_color(has_fullscreen: bool, fallback_color: [f32; 4]) -> [f32
     }
 }
 
-/// Send Wayland frame callbacks for visible windows and layer surfaces on `output`.
 pub fn send_frame_callbacks(
     state: &mut Lucompositor,
     output: &Output,
@@ -82,29 +79,5 @@ pub fn send_frame_callbacks(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{RepaintOutcome, frame_clear_color, post_repaint};
-
-    #[test]
-    fn successful_repaint_sends_frame_callbacks_even_without_damage() {
-        for outcome in [RepaintOutcome::Submitted, RepaintOutcome::NoDamage] {
-            let mut callbacks_sent = false;
-            post_repaint(outcome, || callbacks_sent = true);
-            assert!(callbacks_sent, "callbacks not sent for {outcome:?}");
-        }
-    }
-
-    #[test]
-    fn failed_repaint_does_not_send_frame_callbacks() {
-        let mut callbacks_sent = false;
-        post_repaint(RepaintOutcome::Failed, || callbacks_sent = true);
-        assert!(!callbacks_sent);
-    }
-
-    #[test]
-    fn fullscreen_frames_clear_to_black() {
-        let fallback = [0.1, 0.2, 0.3, 1.0];
-        assert_eq!(frame_clear_color(true, fallback), [0.0, 0.0, 0.0, 1.0]);
-        assert_eq!(frame_clear_color(false, fallback), fallback);
-    }
-}
+#[path = "../tests/frames.rs"]
+mod tests;

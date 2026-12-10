@@ -223,15 +223,12 @@ impl Lucompositor {
                 let button = event.button_code();
                 let button_state = event.state();
 
-                // Clicking a panel (taskbar) must not change which window is active,
-                // or "click the active window's button to minimize it" could never work.
                 let over_panel = self.layer_surface_under(pointer.current_location()).is_some();
                 let pressed_window = (ButtonState::Pressed == button_state
                     && !pointer.is_grabbed()
                     && !over_panel)
                     .then(|| pointer.current_location())
                     .and_then(|location| {
-                        // Only grab a titlebar that is not covered by window content or a panel.
                         if self.surface_under(location).is_some() {
                             return None;
                         }
@@ -323,9 +320,7 @@ impl Lucompositor {
             _ => {}
         }
     }
-}
 
-impl Lucompositor {
     fn run_binding(&mut self, binding: &Binding, shortcut: Option<Shortcut>) {
         let action = match binding {
             Binding::Command(command) => return spawn::spawn_shell_command(command),
@@ -333,7 +328,6 @@ impl Lucompositor {
         };
         match action {
             Action::Terminal => spawn::spawn_terminal(),
-            Action::Rebuild => self.rebuild_compositor(),
             Action::Quit => self.quit_session(),
             Action::CloseWindow => {
                 if let Some(toplevel) = focused_toplevel(self) {
@@ -403,7 +397,6 @@ pub(crate) fn output_geometries(
         .collect()
 }
 
-/// Clamp `point` to the union of mapped outputs, picking the closest output edge if outside.
 pub(crate) fn clamp_pointer_to_outputs(
     point: Point<f64, Logical>,
     outputs: &[Rectangle<i32, Logical>],
@@ -460,123 +453,5 @@ pub(crate) fn outputs_bounding_box(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{clamp_pointer_to_outputs, output_geometries, outputs_bounding_box};
-    use crate::compositor::Lucompositor;
-    use smithay::{
-        backend::input::InputTime,
-        input::pointer::MotionEvent,
-        output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
-        utils::{Point, Rectangle, SERIAL_COUNTER},
-    };
-
-    fn test_output(name: &str, width: i32, height: i32) -> Output {
-        let output = Output::new(
-            name.to_string(),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "Test".into(),
-                model: "Virtual".into(),
-                serial_number: "1".into(),
-            },
-        );
-        let mode = Mode {
-            size: (width, height).into(),
-            refresh: 60_000,
-        };
-        output.change_current_state(Some(mode), None, Some(Scale::Integer(1)), None);
-        output.set_preferred(mode);
-        output
-    }
-
-    #[test]
-    fn pointer_clamping_handles_empty_outputs() {
-        assert_eq!(clamp_pointer_to_outputs(Point::from((10.0, 20.0)), &[]), None);
-        assert_eq!(outputs_bounding_box(&[]), None);
-    }
-
-    #[test]
-    fn pointer_crosses_between_side_by_side_and_stacked_monitors() {
-        let side_by_side = [
-            Rectangle::new((0, 0).into(), (1920, 1080).into()),
-            Rectangle::new((1920, 0).into(), (2560, 1440).into()),
-        ];
-        // Crosses seamlessly onto monitor 2.
-        assert_eq!(
-            clamp_pointer_to_outputs(Point::from((2500.0, 700.0)), &side_by_side),
-            Some(Point::from((2500.0, 700.0)))
-        );
-        // Clamps past outer right/top bounds.
-        assert_eq!(
-            clamp_pointer_to_outputs(Point::from((5000.0, -50.0)), &side_by_side),
-            Some(Point::from((4479.99, 0.0)))
-        );
-        // Dead space below monitor 1 snaps to the nearest valid monitor edge.
-        assert_eq!(
-            clamp_pointer_to_outputs(Point::from((500.0, 1200.0)), &side_by_side),
-            Some(Point::from((500.0, 1079.99)))
-        );
-        assert_eq!(
-            clamp_pointer_to_outputs(Point::from((1880.0, 1200.0)), &side_by_side),
-            Some(Point::from((1920.0, 1200.0)))
-        );
-
-        let stacked = [
-            Rectangle::new((0, 0).into(), (1920, 1080).into()),
-            Rectangle::new((0, 1080).into(), (1920, 1080).into()),
-        ];
-        assert_eq!(
-            clamp_pointer_to_outputs(Point::from((960.0, 1500.0)), &stacked),
-            Some(Point::from((960.0, 1500.0)))
-        );
-    }
-
-    #[test]
-    fn outputs_bounding_box_spans_multi_monitor_layouts() {
-        let outputs = [
-            Rectangle::new((0, 0).into(), (1920, 1080).into()),
-            Rectangle::new((1920, 0).into(), (2560, 1440).into()),
-            Rectangle::new((4480, 200).into(), (1280, 1024).into()),
-        ];
-        assert_eq!(
-            outputs_bounding_box(&outputs),
-            Some(Rectangle::new((0, 0).into(), (5760, 1440).into()))
-        );
-    }
-
-    #[test]
-    fn seat_pointer_moves_and_clamps_across_virtual_monitors() {
-        let (_event_loop, mut state, _guard) = Lucompositor::new_for_test();
-        let left = test_output("eDP-1", 1920, 1080);
-        let right = test_output("DP-1", 2560, 1440);
-        state.attach_output(&left);
-        state.attach_output(&right);
-
-        let geos = output_geometries(&state.space);
-        assert_eq!(geos.len(), 2);
-
-        let pointer = state.seat.get_pointer().unwrap();
-        let target = clamp_pointer_to_outputs(Point::from((2600.0, 900.0)), &geos).unwrap();
-        pointer.motion(
-            &mut state,
-            None,
-            &MotionEvent {
-                location: target,
-                serial: SERIAL_COUNTER.next_serial(),
-                time: InputTime::now(),
-            },
-        );
-        pointer.frame(&mut state);
-
-        assert_eq!(pointer.current_location(), Point::from((2600.0, 900.0)));
-        assert_eq!(
-            state
-                .space
-                .output_under(pointer.current_location())
-                .next()
-                .map(|o| o.name()),
-            Some("DP-1".to_string())
-        );
-    }
-}
+#[path = "../tests/input.rs"]
+mod tests;

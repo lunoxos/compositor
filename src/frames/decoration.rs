@@ -18,7 +18,6 @@ use crate::{
 const FRAME_COLOR: [f32; 4] = [0.12, 0.12, 0.14, 1.0];
 const TITLEBAR_COLOR: [f32; 4] = [0.22, 0.23, 0.27, 1.0];
 
-/// Solid color elements for the server-side decorations of the windows that asked for them.
 pub fn decoration_elements(
     state: &Lucompositor,
     output: &Output,
@@ -29,16 +28,13 @@ pub fn decoration_elements(
     let scale = output.current_scale().fractional_scale();
     let mut elements = Vec::new();
 
-    // Front-to-back order: the topmost window's decorations come first.
     for window in state.space.elements().rev() {
         let Some(toplevel) = window.toplevel() else {
             continue;
         };
-        // Fullscreen windows fill the output and keep their own chrome.
         if state.fullscreen_windows.contains_key(toplevel.wl_surface()) {
             continue;
         }
-        // Client-side decoration windows draw their own chrome; never add a frame on top.
         if !uses_server_side_decorations(window) {
             continue;
         }

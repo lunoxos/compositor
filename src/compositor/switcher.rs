@@ -15,10 +15,13 @@ use smithay::{
         },
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
-use crate::{compositor::Lucompositor, core::keybindings::Shortcut};
+use crate::{
+    compositor::Lucompositor,
+    core::keybindings::Shortcut,
+    wayland::xdg_shell::toplevel_metadata,
+};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -261,19 +264,7 @@ impl Lucompositor {
         surfaces
             .into_iter()
             .map(|surface| {
-                let (title, app_id) = with_states(&surface, |states| {
-                    states
-                        .data_map
-                        .get::<XdgToplevelSurfaceData>()
-                        .and_then(|data| data.lock().ok())
-                        .map(|attributes| {
-                            (
-                                attributes.title.clone().unwrap_or_default(),
-                                attributes.app_id.clone().unwrap_or_default(),
-                            )
-                        })
-                        .unwrap_or_default()
-                });
+                let (title, app_id) = toplevel_metadata(&surface).unwrap_or_default();
                 let minimized = self.minimized_windows.contains_key(&surface);
                 SwitcherEntry {
                     surface,

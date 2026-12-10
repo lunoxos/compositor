@@ -18,7 +18,7 @@ use std::{env, time::Duration};
 pub use compositor::Lucompositor;
 
 use backends::{Backend, select_backend};
-use compositor::{rebuild, spawn, switcher};
+use compositor::{spawn, switcher};
 use wayland::clipboard;
 
 const SETTINGS_POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -36,7 +36,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     clipboard::install(&mut event_loop)?;
     switcher::install(&mut event_loop, &mut state)?;
 
-    // shortcut: polls every 250 ms; watch the GLib context fd instead to avoid the wakeups.
     event_loop.handle().insert_source(
         Timer::from_duration(SETTINGS_POLL_INTERVAL),
         |_, _, state| {
@@ -61,28 +60,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // Set WAYLAND_DISPLAY to our socket name, so child processes connect to Lucompositor rather
-    // than the host compositor.
     unsafe { std::env::set_var("WAYLAND_DISPLAY", &state.socket_name) };
-    // Only when we own the session: a nested run must not redirect the host session's apps here.
     if owns_session {
         spawn::import_session_environment();
     }
 
-    // Spawn a test client that will run under Lucompositor.
-    spawn_client();
+    spawn_initial_client();
 
     event_loop.run(None, &mut state, move |_| {
-        // Lucompositor is running
     })?;
 
-    let rebuild_requested = state.rebuild_requested;
     drop(state);
     drop(event_loop);
-
-    if rebuild_requested {
-        std::process::exit(rebuild::REBUILD_REQUEST_EXIT_CODE);
-    }
 
     Ok(())
 }
@@ -95,7 +84,7 @@ fn init_logging() {
     }
 }
 
-fn spawn_client() {
+fn spawn_initial_client() {
     let mut args = env::args().skip(1);
     let flag = args.next();
     let arg = args.next();

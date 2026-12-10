@@ -6,19 +6,18 @@ use std::{
 use smithay::{
     reexports::{
         wayland_protocols_wlr::foreign_toplevel::v1::server::{
-            zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
-            zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
+            zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1,
+            zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1,
         },
         wayland_server::{
-            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, Weak,
-            backend::{ClientId, GlobalId},
+            Client, Dispatch, DisplayHandle, GlobalDispatch, Resource, Weak,
+            backend::GlobalId,
             protocol::wl_surface::WlSurface,
         },
     },
-    wayland::{Dispatch2, GlobalDispatch2},
 };
 
-use crate::compositor::Lucompositor;
+use crate::{compositor::Lucompositor, wayland::xdg_shell::toplevel_metadata};
 
 pub trait ForeignToplevelManagementHandler: 'static {
     fn foreign_toplevel_state(&mut self) -> &mut ForeignToplevelManagementState;
@@ -328,18 +327,7 @@ impl Lucompositor {
         {
             return;
         }
-        let Some((title, app_id)) = smithay::wayland::compositor::with_states(surface, |states| {
-            states
-                .data_map
-                .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
-                .and_then(|data| data.lock().ok())
-                .map(|attributes| {
-                    (
-                        attributes.title.clone().unwrap_or_default(),
-                        attributes.app_id.clone().unwrap_or_default(),
-                    )
-                })
-        }) else {
+        let Some((title, app_id)) = toplevel_metadata(surface) else {
             return;
         };
         self.foreign_toplevel_state
@@ -347,104 +335,4 @@ impl Lucompositor {
     }
 }
 
-impl<D: ForeignToplevelManagementHandler> GlobalDispatch2<ZwlrForeignToplevelManagerV1, D>
-    for ForeignToplevelManagerData
-where
-    D: Dispatch<ZwlrForeignToplevelManagerV1, ForeignToplevelManagerData>
-        + Dispatch<ZwlrForeignToplevelHandleV1, ForeignToplevelHandle>,
-{
-    fn bind(
-        &self,
-        state: &mut D,
-        _display_handle: &DisplayHandle,
-        client: &Client,
-        resource: New<ZwlrForeignToplevelManagerV1>,
-        data_init: &mut DataInit<'_, D>,
-    ) {
-        let manager = data_init.init(resource, ForeignToplevelManagerData);
-        state
-            .foreign_toplevel_state()
-            .bind_manager::<D>(client, manager);
-    }
-}
-
-impl<D: ForeignToplevelManagementHandler> Dispatch2<ZwlrForeignToplevelManagerV1, D>
-    for ForeignToplevelManagerData
-where
-    D: Dispatch<ZwlrForeignToplevelHandleV1, ForeignToplevelHandle>,
-{
-    fn request(
-        &self,
-        state: &mut D,
-        _client: &Client,
-        manager: &ZwlrForeignToplevelManagerV1,
-        request: zwlr_foreign_toplevel_manager_v1::Request,
-        _display_handle: &DisplayHandle,
-        _data_init: &mut DataInit<'_, D>,
-    ) {
-        match request {
-            zwlr_foreign_toplevel_manager_v1::Request::Stop => {
-                manager.finished();
-                state
-                    .foreign_toplevel_state()
-                    .managers
-                    .retain(|instance| instance != manager);
-            }
-            _ => {}
-        }
-    }
-
-    fn destroyed(
-        &self,
-        state: &mut D,
-        _client: ClientId,
-        manager: &ZwlrForeignToplevelManagerV1,
-    ) {
-        state
-            .foreign_toplevel_state()
-            .managers
-            .retain(|instance| instance != manager);
-    }
-}
-
-impl<D: ForeignToplevelManagementHandler> Dispatch2<ZwlrForeignToplevelHandleV1, D>
-    for ForeignToplevelHandle
-{
-    fn request(
-        &self,
-        state: &mut D,
-        _client: &Client,
-        _resource: &ZwlrForeignToplevelHandleV1,
-        request: zwlr_foreign_toplevel_handle_v1::Request,
-        _display_handle: &DisplayHandle,
-        _data_init: &mut DataInit<'_, D>,
-    ) {
-        let Some(surface) = self.surface() else {
-            return;
-        };
-        match request {
-            zwlr_foreign_toplevel_handle_v1::Request::SetMinimized => {
-                state.minimize_toplevel(&surface);
-            }
-            zwlr_foreign_toplevel_handle_v1::Request::UnsetMinimized => {
-                state.restore_toplevel(&surface);
-            }
-            zwlr_foreign_toplevel_handle_v1::Request::Activate { .. } => {
-                state.activate_toplevel(&surface);
-            }
-            zwlr_foreign_toplevel_handle_v1::Request::Close => {
-                state.close_toplevel(&surface);
-            }
-            _ => {}
-        }
-    }
-
-    fn destroyed(
-        &self,
-        _state: &mut D,
-        _client: ClientId,
-        resource: &ZwlrForeignToplevelHandleV1,
-    ) {
-        self.remove_instance(resource);
-    }
-}
+mod dispatch;
