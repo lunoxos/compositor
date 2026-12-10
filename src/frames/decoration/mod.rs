@@ -61,7 +61,7 @@ pub fn decoration_elements(
     state: &mut Lucompositor,
     renderer: &mut GlesRenderer,
     output: &Output,
-) -> Vec<DecorationElement> {
+) -> Vec<(WlSurface, Vec<DecorationElement>)> {
     let Some(output_geometry) = state.space.output_geometry(output) else {
         return Vec::new();
     };
@@ -94,7 +94,7 @@ pub fn decoration_elements(
         })
         .collect();
 
-    let mut elements = Vec::new();
+    let mut groups = Vec::new();
     let mut live = HashSet::new();
     for (surface, content, text) in windows {
         live.insert(surface.clone());
@@ -147,6 +147,7 @@ pub fn decoration_elements(
             cached.pixels.w as f64,
             cached.pixels.h as f64,
         )));
+        let mut elements = Vec::new();
         let location = physical_rect(layout.titlebar, output_geometry.loc, scale).loc;
         match MemoryRenderBufferRenderElement::from_buffer(
             renderer,
@@ -192,13 +193,14 @@ pub fn decoration_elements(
                 Kind::Unspecified,
             )));
         }
+        groups.push((surface, elements));
     }
 
     state
         .decorations
         .retain(|surface, _| live.contains(surface));
 
-    elements
+    groups
 }
 
 fn physical_rect(

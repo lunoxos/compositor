@@ -1,17 +1,7 @@
 use smithay::{
     backend::{
         drm::compositor::FrameFlags,
-        renderer::{
-            element::{
-                memory::MemoryRenderBufferRenderElement, solid::SolidColorRenderElement,
-                surface::WaylandSurfaceRenderElement,
-            },
-            gles::GlesRenderer,
-        },
-    },
-    desktop::{
-        Window,
-        space::{SpaceRenderElements, space_render_elements},
+        renderer::gles::GlesRenderer,
     },
     output::Output,
 };
@@ -20,33 +10,15 @@ use crate::{
     compositor::Lucompositor,
     frames::{
         RepaintOutcome,
-        cursor::{CursorRenderElement, render_cursor_elements},
-        decoration::{DecorationElement, decoration_elements},
+        cursor::render_cursor_elements,
         frame_clear_color,
+        scene::{SceneElement, scene_elements},
     },
 };
 
 use super::TtyDrmOutput;
 
-smithay::backend::renderer::element::render_elements! {
-    pub(super) TtyRenderElement<=GlesRenderer>;
-    Space=SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
-    Cursor=CursorRenderElement<GlesRenderer>,
-    Border=SolidColorRenderElement,
-    Titlebar=MemoryRenderBufferRenderElement<GlesRenderer>,
-}
-
-impl std::fmt::Debug for TtyRenderElement {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Space(element) => f.debug_tuple("Space").field(element).finish(),
-            Self::Cursor(element) => f.debug_tuple("Cursor").field(element).finish(),
-            Self::Border(element) => f.debug_tuple("Border").field(element).finish(),
-            Self::Titlebar(element) => f.debug_tuple("Titlebar").field(element).finish(),
-            Self::_GenericCatcher(_) => unreachable!(),
-        }
-    }
-}
+pub(super) type TtyRenderElement = SceneElement;
 
 pub(super) fn render_output_frame(
     state: &mut Lucompositor,
@@ -56,9 +28,6 @@ pub(super) fn render_output_frame(
     fallback_color: [f32; 4],
 ) -> (RepaintOutcome, bool) {
     let fullscreen_space = state.fullscreen_space_for_output(output);
-    let render_spaces = fullscreen_space
-        .as_ref()
-        .map_or_else(|| vec![&state.space], |space| vec![space]);
     let clear_color = frame_clear_color(fullscreen_space.is_some(), fallback_color);
     let Some(output_geometry) = state.space.output_geometry(output) else {
         tracing::warn!(output = %output.name(), "DRM output is not mapped in the compositor space");
@@ -88,21 +57,12 @@ pub(super) fn render_output_frame(
         }
     }
 
-    match space_render_elements::<_, Window, _>(renderer, render_spaces, output, 1.0) {
-        Ok(space_elements) => elements.extend(space_elements.into_iter().map(TtyRenderElement::from)),
-        Err(error) => {
-            tracing::warn!(?error, output = %output.name(), "failed to collect output render elements");
+    match scene_elements(state, renderer, output, fullscreen_space.as_ref()) {
+        Some(scene) => elements.extend(scene),
+        None => {
+            tracing::warn!(output = %output.name(), "failed to collect output render elements");
             return (RepaintOutcome::Failed, false);
         }
-    };
-
-    if fullscreen_space.is_none() {
-        elements.extend(decoration_elements(state, renderer, output).into_iter().map(
-            |element| match element {
-                DecorationElement::Border(element) => TtyRenderElement::Border(element),
-                DecorationElement::Titlebar(element) => TtyRenderElement::Titlebar(element),
-            },
-        ));
     }
 
     match drm_output.render_frame(renderer, &elements, clear_color, FrameFlags::DEFAULT) {

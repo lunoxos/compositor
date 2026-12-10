@@ -2,20 +2,10 @@ use std::time::Duration;
 
 use smithay::{
     backend::{
-        renderer::{
-            damage::OutputDamageTracker,
-            element::{
-                memory::MemoryRenderBufferRenderElement, solid::SolidColorRenderElement,
-                surface::WaylandSurfaceRenderElement,
-            },
-            gles::GlesRenderer,
-        },
+        renderer::damage::OutputDamageTracker,
         winit::{self, WinitEvent},
     },
-    desktop::{
-        Window, layer_map_for_output,
-        space::{SpaceRenderElements, space_render_elements},
-    },
+    desktop::layer_map_for_output,
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::calloop::EventLoop,
     utils::Transform,
@@ -24,24 +14,12 @@ use smithay::{
 use crate::{
     compositor::Lucompositor,
     frames::{
-        cursor::{CursorRenderElement, render_cursor_elements},
-        decoration::{DecorationElement, decoration_elements},
-        frame_clear_color, send_frame_callbacks,
+        cursor::render_cursor_elements,
+        frame_clear_color,
+        scene::{SceneElement, scene_elements},
+        send_frame_callbacks,
     },
 };
-
-smithay::backend::renderer::element::render_elements! {
-    WinitOverlayElement<=GlesRenderer>;
-    Cursor=CursorRenderElement<GlesRenderer>,
-    Border=SolidColorRenderElement,
-    Titlebar=MemoryRenderBufferRenderElement<GlesRenderer>,
-}
-
-smithay::backend::renderer::element::render_elements! {
-    WinitRenderElement<=GlesRenderer>;
-    Window=SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
-    Overlay=WinitOverlayElement,
-}
 
 pub fn init_winit(
     event_loop: &mut EventLoop<Lucompositor>,
@@ -135,49 +113,17 @@ pub fn init_winit(
                     } else {
                         Vec::new()
                     };
-                    let cursor_overlays: Vec<WinitOverlayElement> = cursor_elements
+                    let mut render_elements: Vec<SceneElement> = cursor_elements
                         .into_iter()
-                        .map(WinitOverlayElement::Cursor)
+                        .map(SceneElement::from)
                         .collect();
-                    let decoration_overlays: Vec<WinitOverlayElement> =
-                        if fullscreen_space.is_none() {
-                            decoration_elements(state, renderer, &output)
-                                .into_iter()
-                                .map(|element| match element {
-                                    DecorationElement::Border(element) => {
-                                        WinitOverlayElement::Border(element)
-                                    }
-                                    DecorationElement::Titlebar(element) => {
-                                        WinitOverlayElement::Titlebar(element)
-                                    }
-                                })
-                                .collect()
-                        } else {
-                            Vec::new()
-                        };
-                    let render_spaces = fullscreen_space
-                        .as_ref()
-                        .map_or_else(|| vec![&state.space], |space| vec![space]);
-                    let space_elements = match space_render_elements::<_, Window, _>(
-                        renderer,
-                        render_spaces,
-                        &output,
-                        1.0,
-                    ) {
-                        Ok(elements) => elements,
-                        Err(error) => {
-                            tracing::warn!(?error, "failed to collect winit render elements");
+                    match scene_elements(state, renderer, &output, fullscreen_space.as_ref()) {
+                        Some(scene) => render_elements.extend(scene),
+                        None => {
+                            tracing::warn!("failed to collect winit render elements");
                             return;
                         }
-                    };
-                    let mut render_elements: Vec<WinitRenderElement> = cursor_overlays
-                        .into_iter()
-                        .map(WinitRenderElement::Overlay)
-                        .collect();
-                    render_elements
-                        .extend(space_elements.into_iter().map(WinitRenderElement::Window));
-                    render_elements
-                        .extend(decoration_overlays.into_iter().map(WinitRenderElement::Overlay));
+                    }
                     match damage_tracker.render_output(
                         renderer,
                         &mut framebuffer,

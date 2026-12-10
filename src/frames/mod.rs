@@ -1,5 +1,6 @@
 pub mod cursor;
 pub mod decoration;
+pub mod scene;
 
 use std::time::Duration;
 
