@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{collections::HashMap, fmt};
 
 use smithay::{
     backend::{
@@ -12,10 +12,16 @@ use smithay::{
             },
         },
     },
-    input::pointer::{CursorImageStatus, CursorImageSurfaceData},
+    input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
     utils::{IsAlive, Logical, Physical, Point, Transform},
     wayland::compositor,
 };
+use xcursor::{
+    CursorTheme,
+    parser::{Image, parse_xcursor},
+};
+
+use crate::core::settings::normalize_cursor_size;
 
 smithay::backend::renderer::element::render_elements! {
     pub CursorRenderElement<R> where
@@ -82,12 +88,119 @@ pub fn default_pointer_buffer() -> MemoryRenderBuffer {
     )
 }
 
+struct CachedCursor {
+    buffer: MemoryRenderBuffer,
+    hotspot: Point<i32, Physical>,
+}
+
+pub struct CursorManager {
+    theme_name: String,
+    size: u32,
+    theme: CursorTheme,
+    cursors: HashMap<(CursorIcon, u32), CachedCursor>,
+    fallback: CachedCursor,
+}
+
+impl CursorManager {
+    pub fn new(theme: &str, size: u32) -> Self {
+        let theme_name = normalize_theme_name(theme).to_string();
+        let size = normalize_cursor_size(size);
+        Self {
+            theme: CursorTheme::load(&theme_name),
+            theme_name,
+            size,
+            cursors: HashMap::new(),
+            fallback: CachedCursor {
+                buffer: default_pointer_buffer(),
+                hotspot: Point::<i32, Physical>::from((0, 0)),
+            },
+        }
+    }
+
+    pub fn reload(&mut self, theme: &str, size: u32) {
+        let theme_name = normalize_theme_name(theme);
+        let size = normalize_cursor_size(size);
+        if self.theme_name == theme_name && self.size == size {
+            return;
+        }
+
+        self.theme_name = theme_name.to_string();
+        self.size = size;
+        self.theme = CursorTheme::load(theme_name);
+        self.cursors.clear();
+    }
+
+    fn cursor_for(&mut self, icon: CursorIcon, scale: f64) -> &CachedCursor {
+        let target = cursor_target_px(self.size, scale);
+        let key = (icon, target);
+        if !self.cursors.contains_key(&key) {
+            if let Some(cursor) = load_cursor(&self.theme, icon, target) {
+                self.cursors.insert(key, cursor);
+            }
+        }
+
+        self.cursors.get(&key).unwrap_or(&self.fallback)
+    }
+}
+
+fn normalize_theme_name(theme: &str) -> &str {
+    let theme = theme.trim();
+    if theme.is_empty() { "default" } else { theme }
+}
+
+fn cursor_target_px(size: u32, scale: f64) -> u32 {
+    if scale.is_finite() && scale > 0.0 {
+        (size as f64 * scale).round().max(1.0) as u32
+    } else {
+        size
+    }
+}
+
+fn load_cursor(theme: &CursorTheme, icon: CursorIcon, size: u32) -> Option<CachedCursor> {
+    for name in std::iter::once(icon.name()).chain(icon.alt_names().iter().copied()) {
+        let Some(path) = theme.load_icon(name) else {
+            continue;
+        };
+        let Ok(data) = std::fs::read(path) else {
+            continue;
+        };
+        let Some(images) = parse_xcursor(&data) else {
+            continue;
+        };
+        let Some(image) = choose_cursor_image(&images, size) else {
+            continue;
+        };
+
+        let buffer = MemoryRenderBuffer::from_slice(
+            &image.pixels_rgba,
+            Fourcc::Abgr8888,
+            (image.width as i32, image.height as i32),
+            1,
+            Transform::Normal,
+            None,
+        );
+        return Some(CachedCursor {
+            buffer,
+            hotspot: Point::<i32, Physical>::from((image.xhot as i32, image.yhot as i32)),
+        });
+    }
+
+    None
+}
+
+fn choose_cursor_image(images: &[Image], size: u32) -> Option<&Image> {
+    images.iter().min_by_key(|image| {
+        let image_size = i64::from(image.size);
+        (image_size - i64::from(size)).abs()
+    })
+}
+
 pub fn render_cursor_elements<R>(
     renderer: &mut R,
+    cursor: &mut CursorManager,
     status: &CursorImageStatus,
     location: Point<f64, Logical>,
     scale: f64,
-    fallback: &MemoryRenderBuffer,
 ) -> Result<Vec<CursorRenderElement<R>>, R::Error>
 where
     R: Renderer + ImportAll + ImportMem,
@@ -116,13 +229,14 @@ where
             );
             Ok(elements)
         }
-        CursorImageStatus::Named(_) | CursorImageStatus::Surface(_) => {
+        CursorImageStatus::Named(icon) => {
+            let cached = cursor.cursor_for(*icon, scale);
             let location: Point<i32, Physical> = location.to_physical_precise_round(scale);
-            let location = location.to_f64();
+            let location = (location - cached.hotspot).to_f64();
             let element = MemoryRenderBufferRenderElement::from_buffer(
                 renderer,
                 location,
-                fallback,
+                &cached.buffer,
                 None,
                 None,
                 None,
@@ -130,5 +244,78 @@ where
             )?;
             Ok(vec![CursorRenderElement::from(element)])
         }
+        CursorImageStatus::Surface(_) => {
+            let cached = cursor.cursor_for(CursorIcon::Default, scale);
+            let location: Point<i32, Physical> = location.to_physical_precise_round(scale);
+            let location = (location - cached.hotspot).to_f64();
+            let element = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                location,
+                &cached.buffer,
+                None,
+                None,
+                None,
+                Kind::Cursor,
+            )?;
+            Ok(vec![CursorRenderElement::from(element)])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{choose_cursor_image, cursor_target_px, normalize_theme_name};
+    use crate::core::settings::normalize_cursor_size;
+    use xcursor::parser::Image;
+
+    fn image(size: u32) -> Image {
+        Image {
+            size,
+            width: size,
+            height: size,
+            xhot: 0,
+            yhot: 0,
+            delay: 0,
+            pixels_rgba: vec![0; (size * size * 4) as usize],
+            pixels_argb: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn cursor_size_is_clamped_to_the_supported_range() {
+        assert_eq!(normalize_cursor_size(0), 24);
+        assert_eq!(normalize_cursor_size(8), 16);
+        assert_eq!(normalize_cursor_size(24), 24);
+        assert_eq!(normalize_cursor_size(300), 128);
+    }
+
+    #[test]
+    fn cursor_theme_name_falls_back_to_default() {
+        assert_eq!(normalize_theme_name(""), "default");
+        assert_eq!(normalize_theme_name("  "), "default");
+        assert_eq!(normalize_theme_name("Adwaita"), "Adwaita");
+    }
+
+    #[test]
+    fn cursor_target_scales_with_the_output() {
+        assert_eq!(cursor_target_px(24, 1.0), 24);
+        assert_eq!(cursor_target_px(24, 2.0), 48);
+        assert_eq!(cursor_target_px(24, 1.5), 36);
+        assert_eq!(cursor_target_px(24, f64::NAN), 24);
+    }
+
+    #[test]
+    fn picks_the_image_closest_to_the_requested_size() {
+        let images = vec![image(24), image(32), image(48), image(64)];
+        assert_eq!(choose_cursor_image(&images, 24).unwrap().size, 24);
+        assert_eq!(choose_cursor_image(&images, 36).unwrap().size, 32);
+        assert_eq!(choose_cursor_image(&images, 44).unwrap().size, 48);
+        assert_eq!(choose_cursor_image(&images, 128).unwrap().size, 64);
+    }
+
+    #[test]
+    fn an_empty_theme_uses_the_default_cursor() {
+        let images = vec![image(24)];
+        assert_eq!(choose_cursor_image(&images, 24).unwrap().size, 24);
     }
 }

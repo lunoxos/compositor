@@ -44,10 +44,10 @@ pub(super) fn render_output_frame(
         if near_output {
             match render_cursor_elements(
                 renderer,
+                &mut state.cursor_manager,
                 &state.cursor_status,
                 pointer_loc - output_geometry.loc.to_f64(),
                 output.current_scale().fractional_scale(),
-                &state.cursor_buffer,
             ) {
                 Ok(cursor_elements) => {
                     elements.extend(cursor_elements.into_iter().map(TtyRenderElement::from))

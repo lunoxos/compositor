@@ -1,3 +1,5 @@
+use std::env;
+
 use smithay::{
     backend::session::Session,
     desktop::layer_map_for_output,
@@ -7,7 +9,10 @@ use smithay::{
 
 use crate::{
     compositor::Lucompositor,
-    core::settings::{FractionalScalingMode, PointerAccelProfile, PointerSettings},
+    core::settings::{
+        AppearanceSettings, FractionalScalingMode, PointerAccelProfile, PointerSettings,
+    },
+    wayland::xwayland::apply_xsettings,
 };
 
 fn apply_pointer_settings(device: &mut LibinputDevice, settings: PointerSettings) {
@@ -112,6 +117,28 @@ impl Lucompositor {
             apply_pointer_settings(device, desired);
         }
         self.applied_pointer = desired;
+    }
+
+    pub(crate) fn apply_appearance_environment(appearance: &AppearanceSettings) {
+        unsafe {
+            env::set_var("XCURSOR_THEME", &appearance.cursor_theme);
+            env::set_var("XCURSOR_SIZE", appearance.cursor_size.to_string());
+        }
+    }
+
+    pub(crate) fn sync_appearance(&mut self) {
+        let desired = self.settings.appearance();
+        if desired == self.applied_appearance {
+            return;
+        }
+
+        self.cursor_manager
+            .reload(&desired.cursor_theme, desired.cursor_size);
+        Self::apply_appearance_environment(&desired);
+        if let Some(xwm) = self.xwm.as_mut() {
+            apply_xsettings(xwm, &desired);
+        }
+        self.applied_appearance = desired;
     }
 
     pub(crate) fn sync_output_scale(&mut self) {

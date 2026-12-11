@@ -104,6 +104,27 @@
       <default>false</default>
       <summary>Swap left and right mouse buttons</summary>
     </key>
+    <key name="gtk-theme" type="s">
+      <default>''</default>
+      <summary>GTK theme override</summary>
+      <description>Name of the GTK theme. Empty uses org.gnome.desktop.interface gtk-theme.</description>
+    </key>
+    <key name="icon-theme" type="s">
+      <default>''</default>
+      <summary>Icon theme override</summary>
+      <description>Name of the icon theme. Empty uses org.gnome.desktop.interface icon-theme.</description>
+    </key>
+    <key name="cursor-theme" type="s">
+      <default>''</default>
+      <summary>Cursor theme override</summary>
+      <description>Name of the Xcursor theme. Empty uses org.gnome.desktop.interface cursor-theme.</description>
+    </key>
+    <key name="cursor-size" type="u">
+      <default>0</default>
+      <range min="0" max="128"/>
+      <summary>Cursor size override</summary>
+      <description>Cursor size in logical pixels. 0 uses org.gnome.desktop.interface cursor-size.</description>
+    </key>
     <key name="fallback-color" type="s">
       <default>'#000000'</default>
       <summary>Output color shown where no surface is drawn</summary>

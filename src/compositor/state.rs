@@ -6,7 +6,6 @@ use std::{
 
 use smithay::{
     backend::{
-        renderer::element::memory::MemoryRenderBuffer,
         session::libseat::LibSeatSession,
     },
     desktop::{PopupGrab, PopupManager, Space, Window, WindowSurfaceType},
@@ -39,16 +38,24 @@ use smithay::{
         socket::ListeningSocketSource,
         viewporter::ViewporterState,
         xdg_activation::XdgActivationState,
+        xwayland_shell::XWaylandShellState,
     },
+    xwayland::X11Wm,
 };
 
 use crate::{
     core::{
-        settings::{CompositorSettings, KeyboardSettings, OutputScaleSettings, PointerSettings},
+        settings::{
+            AppearanceSettings, CompositorSettings, KeyboardSettings, OutputScaleSettings,
+            PointerSettings,
+        },
         window::{FullscreenWindow, MinimizedWindow, TiledWindow},
     },
     compositor::switcher::SwitcherState,
-    frames::{cursor::default_pointer_buffer, decoration::CachedTitlebar},
+    frames::{
+        cursor::CursorManager,
+        decoration::CachedTitlebar,
+    },
     wayland::{
         clipboard::ClipboardCapture,
         foreign_toplevel::ForeignToplevelManagementState,
@@ -71,6 +78,9 @@ pub struct Lucompositor {
     pub viewporter_state: ViewporterState,
     pub fractional_scale_manager_state: FractionalScaleManagerState,
     pub layer_shell_state: WlrLayerShellState,
+    pub xwayland_shell_state: XWaylandShellState,
+    pub xwm: Option<X11Wm>,
+    pub xdisplay: Option<u32>,
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Lucompositor>,
@@ -93,7 +103,7 @@ pub struct Lucompositor {
     pub workspace_state: WorkspaceState,
     pub settings: CompositorSettings,
     pub cursor_status: CursorImageStatus,
-    pub cursor_buffer: MemoryRenderBuffer,
+    pub cursor_manager: CursorManager,
     pub(crate) decorations: HashMap<WlSurface, CachedTitlebar>,
     pub(crate) pending_clipboard_mime: Option<String>,
     pub(crate) clipboard_capture: Option<ClipboardCapture>,
@@ -108,6 +118,7 @@ pub struct Lucompositor {
     pub libinput_devices: Vec<LibinputDevice>,
     pub applied_pointer: PointerSettings,
     pub applied_output_scale: OutputScaleSettings,
+    pub applied_appearance: AppearanceSettings,
 }
 
 impl Lucompositor {
@@ -153,6 +164,7 @@ impl Lucompositor {
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let popups = PopupManager::default();
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
+        let xwayland_shell_state = XWaylandShellState::new::<Self>(&dh);
 
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
 
@@ -165,6 +177,9 @@ impl Lucompositor {
         let pointer_settings = settings.pointer();
         let output_scale_settings = settings.output_scale_settings();
         let keyboard_settings = settings.keyboard();
+        let appearance_settings = settings.appearance();
+        let cursor_manager =
+            CursorManager::new(&appearance_settings.cursor_theme, appearance_settings.cursor_size);
         let xkb_config = XkbConfig {
             model: &keyboard_settings.model,
             layout: &keyboard_settings.layout,
@@ -221,6 +236,9 @@ impl Lucompositor {
             popup_grab: None,
             popup_return_focus: None,
             layer_shell_state,
+            xwayland_shell_state,
+            xwm: None,
+            xdisplay: None,
             seat,
             shortcut_keys: HashSet::new(),
             pending_placement: HashSet::new(),
@@ -234,7 +252,7 @@ impl Lucompositor {
             workspace_state,
             settings,
             cursor_status: CursorImageStatus::default_named(),
-            cursor_buffer: default_pointer_buffer(),
+            cursor_manager,
             decorations: HashMap::new(),
             pending_clipboard_mime: None,
             clipboard_capture: None,
@@ -249,6 +267,7 @@ impl Lucompositor {
             libinput_devices: Vec::new(),
             applied_pointer: pointer_settings,
             applied_output_scale: output_scale_settings,
+            applied_appearance: appearance_settings,
         })
     }
 

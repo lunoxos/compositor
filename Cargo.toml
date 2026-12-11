@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 autotests = false
 
+[[test]]
+name = "xwayland"
+path = "tests/xwayland.rs"
+
 [dependencies]
 tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
 tracing = "0.1"
@@ -31,4 +35,5 @@ features = [
     "use_system_lib",
     "wayland_frontend",
     "desktop",
+    "xwayland",
 ]

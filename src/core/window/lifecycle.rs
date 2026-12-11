@@ -52,12 +52,16 @@ impl Lucompositor {
     pub(crate) fn window_for_surface(&self, wl_surface: &WlSurface) -> Option<Window> {
         self.space
             .elements()
-            .find(|window| {
-                window
-                    .toplevel()
-                    .is_some_and(|toplevel| toplevel.wl_surface() == wl_surface)
-            })
+            .find(|window| Self::surface_for_window(window).as_ref() == Some(wl_surface))
             .cloned()
+    }
+
+    pub(crate) fn surface_for_window(window: &Window) -> Option<WlSurface> {
+        if let Some(toplevel) = window.toplevel() {
+            Some(toplevel.wl_surface().clone())
+        } else {
+            window.x11_surface()?.wl_surface()
+        }
     }
 
     pub(crate) fn parent_window(&self, window: &Window) -> Option<Window> {
@@ -345,7 +349,7 @@ impl Lucompositor {
         }
     }
 
-    fn new_window_location(
+    pub(crate) fn new_window_location(
         &mut self,
         window: &Window,
         size: Size<i32, Logical>,
@@ -410,6 +414,12 @@ impl Lucompositor {
     pub(crate) fn close_window(&self, wl_surface: &WlSurface) {
         if let Some(toplevel) = self.toplevel_for_surface(wl_surface) {
             toplevel.send_close();
+            return;
+        }
+        if let Some(window) = self.window_for_surface(wl_surface)
+            && let Some(surface) = window.x11_surface()
+        {
+            let _ = surface.close();
         }
     }
 
@@ -454,8 +464,7 @@ impl Lucompositor {
             .space
             .elements()
             .last()
-            .and_then(|window| window.toplevel())
-            .map(|toplevel| toplevel.wl_surface().clone());
+            .and_then(Self::surface_for_window);
         if let Some(surface) = focused.as_ref() {
             self.focus_window(surface);
         } else {
@@ -486,14 +495,16 @@ impl Lucompositor {
 
         let windows: Vec<_> = self.space.elements().cloned().collect();
         for window in windows {
-            let Some(toplevel) = window.toplevel() else {
+            let Some(surface) = Self::surface_for_window(&window) else {
                 continue;
             };
-            let activated = toplevel.wl_surface() == &target_surface;
+            let activated = surface == target_surface;
             window.set_activated(activated);
-            toplevel.send_pending_configure();
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.send_pending_configure();
+            }
             self.foreign_toplevel_state
-                .set_activated(toplevel.wl_surface(), activated);
+                .set_activated(&surface, activated);
         }
         self.record_window_mru(&target_surface);
         keyboard.set_focus(self, Some(target_surface), serial);
@@ -510,17 +521,17 @@ impl Lucompositor {
         } else {
             window
         };
-        let Some(toplevel) = target.toplevel() else {
+        let Some(target_surface) = Self::surface_for_window(&target) else {
             return;
         };
-        self.record_window_mru(toplevel.wl_surface());
-        keyboard.set_focus(self, Some(toplevel.wl_surface().clone()), serial);
+        self.record_window_mru(&target_surface);
+        keyboard.set_focus(self, Some(target_surface.clone()), serial);
         self.space.elements().for_each(|window| {
             if let Some(toplevel) = window.toplevel().filter(|t| t.is_initial_configure_sent()) {
                 toplevel.send_pending_configure();
             }
         });
-        self.sync_foreign_activated(Some(toplevel.wl_surface()));
+        self.sync_foreign_activated(Some(&target_surface));
     }
 
     fn sync_foreign_activated(&mut self, active: Option<&WlSurface>) {

@@ -6,6 +6,7 @@ pub mod fractional_scale;
 pub mod layer_shell;
 pub mod workspace;
 pub mod xdg_activation;
+pub mod xwayland;
 pub mod xdg_shell;
 
 use std::os::fd::OwnedFd;

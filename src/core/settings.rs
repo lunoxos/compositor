@@ -45,6 +45,29 @@ pub enum PointerAccelProfile {
     Flat,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppearanceSettings {
+    pub gtk_theme: String,
+    pub icon_theme: String,
+    pub cursor_theme: String,
+    pub cursor_size: u32,
+}
+
+const DEFAULT_GTK_THEME: &str = "Adwaita";
+const DEFAULT_ICON_THEME: &str = "Adwaita";
+const DEFAULT_CURSOR_THEME: &str = "Adwaita";
+const DEFAULT_CURSOR_SIZE: u32 = 24;
+const MIN_CURSOR_SIZE: u32 = 16;
+const MAX_CURSOR_SIZE: u32 = 128;
+
+pub fn normalize_cursor_size(size: u32) -> u32 {
+    if size == 0 {
+        DEFAULT_CURSOR_SIZE
+    } else {
+        size.clamp(MIN_CURSOR_SIZE, MAX_CURSOR_SIZE)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PointerSettings {
     pub tap_to_click: bool,
@@ -310,6 +333,33 @@ impl CompositorSettings {
         })
     }
 
+    pub fn appearance(&self) -> AppearanceSettings {
+        let gnome = self.interface_settings.as_ref();
+        let resolve_string = |key: &str, default: &str| {
+            let local = self.settings.string(key);
+            if !local.trim().is_empty() {
+                return local.trim().to_string();
+            }
+            gnome
+                .map(|settings| settings.string(key).trim().to_string())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| default.to_string())
+        };
+        let local_size = self.settings.uint("cursor-size");
+        let cursor_size = if local_size > 0 {
+            local_size
+        } else {
+            gnome.map(|settings| settings.uint("cursor-size")).unwrap_or(0)
+        };
+
+        AppearanceSettings {
+            gtk_theme: resolve_string("gtk-theme", DEFAULT_GTK_THEME),
+            icon_theme: resolve_string("icon-theme", DEFAULT_ICON_THEME),
+            cursor_theme: resolve_string("cursor-theme", DEFAULT_CURSOR_THEME),
+            cursor_size: normalize_cursor_size(cursor_size),
+        }
+    }
+
     pub fn titlebar(&self) -> TitlebarSettings {
         let button_layout = self
             .wm_settings
@@ -318,12 +368,17 @@ impl CompositorSettings {
             .unwrap_or_else(|| ":minimize,maximize,close".to_string());
         let (left_buttons, right_buttons) = parse_button_layout(&button_layout);
 
+        let appearance = self.appearance();
         let is_dark = self
             .interface_settings
             .as_ref()
             .map(|s| s.string("color-scheme").to_string())
             .unwrap_or_default()
-            == "prefer-dark";
+            == "prefer-dark"
+            || appearance
+                .gtk_theme
+                .to_ascii_lowercase()
+                .contains("dark");
 
         let (active_color, inactive_color, title_color, border_color) = if is_dark {
             (DARK_ACTIVE_COLOR, DARK_INACTIVE_COLOR, DARK_TITLE_COLOR, DARK_BORDER_COLOR)

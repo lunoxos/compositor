@@ -15,6 +15,7 @@ use smithay::{
         shell::wlr_layer::LayerSurfaceData,
         shm::{ShmHandler, ShmState},
     },
+    xwayland::XWaylandClientData,
 };
 
 use crate::{
@@ -30,10 +31,13 @@ impl CompositorHandler for Lucompositor {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        &client
-            .get_data::<ClientState>()
-            .expect("Wayland client missing ClientState")
-            .compositor_state
+        if let Some(state) = client.get_data::<ClientState>() {
+            &state.compositor_state
+        } else if let Some(state) = client.get_data::<XWaylandClientData>() {
+            &state.compositor_state
+        } else {
+            panic!("Wayland client missing ClientState")
+        }
     }
 
     fn commit(&mut self, surface: &WlSurface) {

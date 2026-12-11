@@ -99,10 +99,10 @@ pub fn init_winit(
                     let cursor_elements = if let Some(pointer) = state.seat.get_pointer() {
                         match render_cursor_elements(
                             renderer,
+                            &mut state.cursor_manager,
                             &state.cursor_status,
                             pointer.current_location() - output_geometry.loc.to_f64(),
                             output.current_scale().fractional_scale(),
-                            &state.cursor_buffer,
                         ) {
                             Ok(elements) => elements,
                             Err(error) => {

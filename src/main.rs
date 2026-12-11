@@ -33,6 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let display: Display<Lucompositor> = Display::new()?;
 
     let mut state = Lucompositor::new(&mut event_loop, display)?;
+    Lucompositor::apply_appearance_environment(&state.applied_appearance);
     clipboard::install(&mut event_loop)?;
     switcher::install(&mut event_loop, &mut state)?;
 
@@ -43,6 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             state.reconcile_workspace_count();
             state.sync_keyboard_settings();
             state.sync_pointer_settings();
+            state.sync_appearance();
             state.sync_output_scale();
             TimeoutAction::ToDuration(SETTINGS_POLL_INTERVAL)
         },
@@ -61,6 +63,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     unsafe { std::env::set_var("WAYLAND_DISPLAY", &state.socket_name) };
+
+    let loop_handle = event_loop.handle();
+    if let Err(error) = state.start_xwayland(&loop_handle) {
+        tracing::warn!(?error, "failed to start Xwayland");
+    }
+
     if owns_session {
         spawn::import_session_environment();
     }
