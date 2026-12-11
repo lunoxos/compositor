@@ -1,4 +1,5 @@
 use crate::core::{
+    gtk_theme::{ThemeColors, load_theme_colors},
     keybindings::{Action, CustomKeybinding, Keybindings},
     placement::PlacementPolicy,
     window::MAX_WORKSPACE_COUNT,
@@ -228,7 +229,9 @@ pub struct TitlebarSettings {
     pub active_color: [f32; 4],
     pub inactive_color: [f32; 4],
     pub title_color: [f32; 4],
+    pub inactive_title_color: [f32; 4],
     pub border_color: [f32; 4],
+    pub close_button: Option<([f32; 4], [f32; 4])>,
 }
 
 const DEFAULT_TITLE_FONT: &str = "Sans 10";
@@ -236,6 +239,8 @@ const LIGHT_ACTIVE_COLOR: [f32; 4] = [0.92, 0.92, 0.92, 1.0];
 const LIGHT_INACTIVE_COLOR: [f32; 4] = [0.95, 0.95, 0.95, 1.0];
 const LIGHT_TITLE_COLOR: [f32; 4] = [0.12, 0.12, 0.12, 1.0];
 const LIGHT_BORDER_COLOR: [f32; 4] = [0.78, 0.78, 0.78, 1.0];
+const LIGHT_INACTIVE_TITLE_COLOR: [f32; 4] = [0.45, 0.45, 0.45, 1.0];
+const DARK_INACTIVE_TITLE_COLOR: [f32; 4] = [0.65, 0.67, 0.72, 1.0];
 const DARK_ACTIVE_COLOR: [f32; 4] = [0.22, 0.23, 0.27, 1.0];
 const DARK_INACTIVE_COLOR: [f32; 4] = [0.16, 0.16, 0.19, 1.0];
 const DARK_TITLE_COLOR: [f32; 4] = [0.88, 0.90, 0.94, 1.0];
@@ -436,11 +441,12 @@ impl CompositorSettings {
                 .to_ascii_lowercase()
                 .contains("dark");
 
-        let (active_color, inactive_color, title_color, border_color) = if is_dark {
-            (DARK_ACTIVE_COLOR, DARK_INACTIVE_COLOR, DARK_TITLE_COLOR, DARK_BORDER_COLOR)
-        } else {
-            (LIGHT_ACTIVE_COLOR, LIGHT_INACTIVE_COLOR, LIGHT_TITLE_COLOR, LIGHT_BORDER_COLOR)
-        };
+        let prefers_dark = self
+            .interface_settings
+            .as_ref()
+            .is_some_and(|s| s.string("color-scheme") == "prefer-dark");
+        let colors = load_theme_colors(&appearance.gtk_theme, prefers_dark)
+            .unwrap_or_else(|| builtin_theme_colors(is_dark));
 
         let position_name = self.settings.string("titlebar-title-position");
         let title_position = TitlePosition::from_name(&position_name).unwrap_or_else(|| {
@@ -466,10 +472,12 @@ impl CompositorSettings {
             title_position,
             title_source,
             font,
-            active_color,
-            inactive_color,
-            title_color,
-            border_color,
+            active_color: colors.active_bg,
+            inactive_color: colors.inactive_bg,
+            title_color: colors.title,
+            inactive_title_color: colors.inactive_title,
+            border_color: colors.border,
+            close_button: colors.close_button,
         }
     }
 
@@ -577,7 +585,31 @@ impl TitlebarSettings {
             active_color: LIGHT_ACTIVE_COLOR,
             inactive_color: LIGHT_INACTIVE_COLOR,
             title_color: LIGHT_TITLE_COLOR,
+            inactive_title_color: LIGHT_INACTIVE_TITLE_COLOR,
             border_color: LIGHT_BORDER_COLOR,
+            close_button: None,
+        }
+    }
+}
+
+fn builtin_theme_colors(dark: bool) -> ThemeColors {
+    if dark {
+        ThemeColors {
+            active_bg: DARK_ACTIVE_COLOR,
+            inactive_bg: DARK_INACTIVE_COLOR,
+            title: DARK_TITLE_COLOR,
+            inactive_title: DARK_INACTIVE_TITLE_COLOR,
+            border: DARK_BORDER_COLOR,
+            close_button: None,
+        }
+    } else {
+        ThemeColors {
+            active_bg: LIGHT_ACTIVE_COLOR,
+            inactive_bg: LIGHT_INACTIVE_COLOR,
+            title: LIGHT_TITLE_COLOR,
+            inactive_title: LIGHT_INACTIVE_TITLE_COLOR,
+            border: LIGHT_BORDER_COLOR,
+            close_button: None,
         }
     }
 }

@@ -62,7 +62,7 @@ pub fn rasterize(
         context.set_line_cap(LineCap::Round);
 
         draw_buttons(&context, layout, settings, active);
-        draw_title(&context, layout, settings, title);
+        draw_title(&context, layout, settings, title, active);
     }
 
     surface.flush();
@@ -79,6 +79,7 @@ fn draw_title(
     layout: &TitlebarLayout,
     settings: &TitlebarSettings,
     title: &str,
+    active: bool,
 ) {
     let slot = layout.title_slot;
     if settings.title_position == TitlePosition::Hidden || slot.size.w <= 0 || title.is_empty() {
@@ -102,7 +103,7 @@ fn draw_title(
     };
     let y = slot.loc.y + (slot.size.h - logical.height()) / 2 - logical.y();
 
-    set_color(context, settings.title_color);
+    set_color(context, title_color(settings, active));
     context.move_to(x as f64, y as f64);
     show_layout(context, &pango_layout);
 }
@@ -113,16 +114,23 @@ fn draw_buttons(
     settings: &TitlebarSettings,
     active: bool,
 ) {
-    set_color(context, settings.title_color);
-    if !active {
-        context.set_source_rgba(0.65, 0.67, 0.72, 1.0);
-    }
-
     for (button, rect) in &layout.buttons {
-        if active {
-            set_color(context, settings.title_color);
-        } else {
-            context.set_source_rgba(0.65, 0.67, 0.72, 1.0);
+        set_color(context, title_color(settings, active));
+        if *button == TitlebarButton::Close
+            && active
+            && let Some((background, icon)) = settings.close_button
+        {
+            let radius = rect.size.w.min(rect.size.h) as f64 * 0.42;
+            set_color(context, background);
+            context.arc(
+                rect.loc.x as f64 + rect.size.w as f64 / 2.0,
+                rect.loc.y as f64 + rect.size.h as f64 / 2.0,
+                radius,
+                0.0,
+                std::f64::consts::TAU,
+            );
+            let _ = context.fill();
+            set_color(context, icon);
         }
 
         let inset = rect.size.w as f64 * 0.3;
@@ -148,6 +156,14 @@ fn draw_buttons(
             }
         }
         let _ = context.stroke();
+    }
+}
+
+fn title_color(settings: &TitlebarSettings, active: bool) -> [f32; 4] {
+    if active {
+        settings.title_color
+    } else {
+        settings.inactive_title_color
     }
 }
 

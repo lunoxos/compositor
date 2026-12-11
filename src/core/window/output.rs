@@ -23,6 +23,7 @@ use super::{
 
 impl Lucompositor {
     pub(crate) fn attach_output(&mut self, output: &Output) {
+        self.resize_capture_sessions(output);
         if self.space.output_geometry(output).is_none() {
             let existing = output_geometries(&self.space);
             let origin = next_horizontal_output_origin(&existing);

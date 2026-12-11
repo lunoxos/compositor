@@ -28,8 +28,10 @@ use crate::{
 
 impl Lucompositor {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        self.idle_notifier_state.notify_activity(&self.seat);
         match event {
             InputEvent::Keyboard { event, .. } => {
+                self.restore_configured_keymap();
                 let serial = SERIAL_COUNTER.next_serial();
                 let time = Event::time(&event);
                 let keycode = event.key_code();
@@ -70,6 +72,10 @@ impl Lucompositor {
                             let vt = (sym_raw - keysyms::KEY_XF86Switch_VT_1 + 1) as i32;
                             state.switch_vt(vt);
                             return FilterResult::Intercept(());
+                        }
+
+                        if state.is_locked() {
+                            return FilterResult::Forward;
                         }
 
                         if key_state == KeyState::Pressed
@@ -151,6 +157,19 @@ impl Lucompositor {
                 let Some(pointer) = self.seat.get_pointer() else {
                     return;
                 };
+                if self.is_locked() {
+                    pointer.button(
+                        self,
+                        &ButtonEvent {
+                            button: event.button_code(),
+                            state: event.state(),
+                            serial: SERIAL_COUNTER.next_serial(),
+                            time: event.time(),
+                        },
+                    );
+                    pointer.frame(self);
+                    return;
+                }
 
                 let serial = SERIAL_COUNTER.next_serial();
                 let pointer_was_grabbed = pointer.is_grabbed();

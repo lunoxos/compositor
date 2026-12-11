@@ -18,6 +18,9 @@ const PRIVILEGED_GLOBALS: &[&str] = &[
     "zwlr_foreign_toplevel_manager_v1",
     "ext_workspace_manager_v1",
     "wp_security_context_manager_v1",
+    "ext_session_lock_manager_v1",
+    "zwp_input_method_manager_v2",
+    "zwp_virtual_keyboard_manager_v1",
 ];
 
 fn disable_server_side_decorations(state: &mut Lucompositor, disable: bool) {
@@ -151,6 +154,8 @@ fn flatpak_apps_cannot_draw_over_the_desktop_or_spy_on_other_windows() {
     }
     assert!(sandboxed.has_global("xdg_wm_base"));
     assert!(sandboxed.has_global("wl_compositor"));
+    assert!(sandboxed.has_global("zwp_text_input_manager_v3"));
+    assert!(sandboxed.has_global("zwp_idle_inhibit_manager_v1"));
 }
 
 #[test]
@@ -210,8 +215,8 @@ fn a_closed_window_leaves_nothing_behind_in_any_window_list() {
     client.pump(&mut event_loop, &mut state);
     assert!(state.window_mru.contains(&surface));
 
-    toplevel._toplevel.destroy();
-    toplevel._xdg_surface.destroy();
+    toplevel._toplevel.as_ref().unwrap().destroy();
+    toplevel._xdg_surface.as_ref().unwrap().destroy();
     toplevel.surface.destroy();
     client.pump(&mut event_loop, &mut state);
 

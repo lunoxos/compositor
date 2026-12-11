@@ -446,6 +446,9 @@ impl Lucompositor {
     }
 
     pub(crate) fn focus_topmost_window(&mut self) {
+        if self.is_locked() {
+            return;
+        }
         let focused = self
             .space
             .elements()
@@ -464,6 +467,9 @@ impl Lucompositor {
     }
 
     pub(crate) fn focus_window(&mut self, wl_surface: &WlSurface) {
+        if self.is_locked() {
+            return;
+        }
         let serial = SERIAL_COUNTER.next_serial();
         self.dismiss_popup_grab(serial);
         let Some(keyboard) = self.seat.get_keyboard() else {
@@ -497,6 +503,9 @@ impl Lucompositor {
     }
 
     pub(crate) fn focus_window_from_pointer(&mut self, window: Window, serial: Serial) {
+        if self.is_locked() {
+            return;
+        }
         self.raise_with_attached(&window);
         self.dismiss_popup_grab(serial);
         let Some(keyboard) = self.seat.get_keyboard() else {
@@ -533,6 +542,9 @@ impl Lucompositor {
     }
 
     pub(crate) fn clear_window_focus(&mut self, serial: Serial) {
+        if self.is_locked() {
+            return;
+        }
         self.space.elements().for_each(|window| {
             window.set_activated(false);
             if let Some(toplevel) = window.toplevel() {

@@ -1,3 +1,4 @@
+pub mod gtk_theme;
 pub mod input;
 pub mod keybindings;
 pub mod placement;

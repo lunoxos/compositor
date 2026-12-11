@@ -4,6 +4,8 @@ pub mod decoration;
 pub mod foreign_toplevel;
 pub mod fractional_scale;
 pub mod layer_shell;
+pub mod session;
+pub mod text_input;
 pub mod workspace;
 pub mod xdg_activation;
 pub mod xwayland;

@@ -45,12 +45,24 @@ use smithay::{
         cursor_shape::CursorShapeManagerState,
         pointer_constraints::PointerConstraintsState,
         relative_pointer::RelativePointerManagerState,
+        text_input::TextInputManagerState,
+        input_method::InputMethodManagerState,
+        virtual_keyboard::VirtualKeyboardManagerState,
+        idle_notify::IdleNotifierState,
+        idle_inhibit::IdleInhibitManagerState,
+        session_lock::SessionLockManagerState,
+        image_capture_source::{ImageCaptureSourceState, OutputCaptureSourceState},
+        image_copy_capture::ImageCopyCaptureState,
         xdg_activation::XdgActivationState,
         xwayland_shell::XWaylandShellState,
     },
     xwayland::X11Wm,
 };
 
+use crate::{
+    frames::capture::CaptureState,
+    wayland::session::{IdleInhibitors, SessionLock},
+};
 use crate::{
     core::{
         settings::{
@@ -90,6 +102,19 @@ pub struct Lucompositor {
     pub cursor_shape_state: CursorShapeManagerState,
     pub pointer_constraints_state: PointerConstraintsState,
     pub relative_pointer_state: RelativePointerManagerState,
+    pub text_input_state: TextInputManagerState,
+    pub input_method_state: InputMethodManagerState,
+    pub virtual_keyboard_state: VirtualKeyboardManagerState,
+    pub virtual_keymap_active: bool,
+    pub idle_notifier_state: IdleNotifierState<Lucompositor>,
+    pub idle_inhibit_state: IdleInhibitManagerState,
+    pub(crate) idle_inhibitors: IdleInhibitors,
+    pub session_lock_state: SessionLockManagerState,
+    pub(crate) session_lock: SessionLock,
+    pub image_capture_source_state: ImageCaptureSourceState,
+    pub output_capture_source_state: OutputCaptureSourceState,
+    pub image_copy_capture_state: ImageCopyCaptureState,
+    pub(crate) capture: CaptureState,
     pub fractional_scale_manager_state: FractionalScaleManagerState,
     pub layer_shell_state: WlrLayerShellState,
     pub xwayland_shell_state: XWaylandShellState,
@@ -178,6 +203,20 @@ impl Lucompositor {
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&dh);
         let pointer_constraints_state = PointerConstraintsState::new::<Self>(&dh);
         let relative_pointer_state = RelativePointerManagerState::new::<Self>(&dh);
+        let text_input_state = TextInputManagerState::new::<Self>(&dh);
+        let input_method_state =
+            InputMethodManagerState::new::<Self, _>(&dh, client_is_unsandboxed);
+        let virtual_keyboard_state =
+            VirtualKeyboardManagerState::new::<Self, _>(&dh, client_is_unsandboxed);
+        let idle_notifier_state = IdleNotifierState::new(&dh, event_loop.handle());
+        let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&dh);
+        let session_lock_state =
+            SessionLockManagerState::new::<Self, _>(&dh, client_is_unsandboxed);
+        let image_capture_source_state = ImageCaptureSourceState::new();
+        let output_capture_source_state =
+            OutputCaptureSourceState::new_with_filter::<Self, _>(&dh, client_is_unsandboxed);
+        let image_copy_capture_state =
+            ImageCopyCaptureState::new_with_filter::<Self, _>(&dh, client_is_unsandboxed);
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
         let foreign_toplevel_state = ForeignToplevelManagementState::new::<Self>(&dh);
         let workspace_state = WorkspaceState::new::<Self>(&dh);
@@ -264,6 +303,19 @@ impl Lucompositor {
             cursor_shape_state,
             pointer_constraints_state,
             relative_pointer_state,
+            text_input_state,
+            input_method_state,
+            virtual_keyboard_state,
+            virtual_keymap_active: false,
+            idle_notifier_state,
+            idle_inhibit_state,
+            idle_inhibitors: IdleInhibitors::default(),
+            session_lock_state,
+            session_lock: SessionLock::default(),
+            image_capture_source_state,
+            output_capture_source_state,
+            image_copy_capture_state,
+            capture: CaptureState::default(),
             fractional_scale_manager_state,
             shm_state,
             output_manager_state,
@@ -388,6 +440,9 @@ impl Lucompositor {
     }
 
     pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+        if self.is_locked() {
+            return self.lock_surface_under(pos);
+        }
         if let Some(hit) = self.layer_surface_under(pos) {
             return Some(hit);
         }

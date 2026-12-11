@@ -175,6 +175,10 @@ impl Lucompositor {
         if pointer.is_grabbed() {
             return;
         }
+        if self.is_locked() {
+            self.cursor_status = CursorImageStatus::default_named();
+            return;
+        }
         let icon = self
             .resize_edge_window_at(location)
             .map(|(_, edges)| resize_cursor_icon(edges))

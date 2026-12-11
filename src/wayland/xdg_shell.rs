@@ -138,6 +138,10 @@ impl XdgShellHandler for Lucompositor {
     }
 
     fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        if self.is_locked() {
+            surface.send_popup_done();
+            return;
+        }
         let Some(seat) = Seat::from_resource(&seat) else {
             tracing::warn!("ignoring popup grab for an unknown seat");
             return;

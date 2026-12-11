@@ -105,6 +105,7 @@ pub fn init_winit(
                 state.attach_output(&output);
                 output.change_current_state(Some(mode), None, None, None);
                 output.set_preferred(mode);
+                state.resize_capture_sessions(&output);
                 let mut layer_map = layer_map_for_output(&output);
                 layer_map.arrange();
                 for layer in layer_map.layers() {
@@ -204,6 +205,7 @@ fn render_winit_frame(runtime: &mut WinitRuntime, state: &mut Lucompositor) {
         tracing::warn!(?error, "failed to submit winit frame");
     }
 
+    crate::frames::capture::capture_pending_frames(state, backend.renderer(), output);
     send_frame_callbacks(state, output, Some(Duration::ZERO));
     if let Err(error) = state.display_handle.flush_clients() {
         tracing::warn!(?error, "failed to flush Wayland clients");

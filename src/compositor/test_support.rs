@@ -17,13 +17,16 @@ use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     protocol::{
         wl_buffer, wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer,
-        wl_data_source, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-        wl_surface,
+        wl_data_source, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
+        wl_shm_pool, wl_surface,
     },
 };
 use wayland_protocols::wp::{
     pointer_constraints::zv1::client::{zwp_locked_pointer_v1, zwp_pointer_constraints_v1},
     relative_pointer::zv1::client::{zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1},
+};
+use wayland_protocols::ext::session_lock::v1::client::{
+    ext_session_lock_manager_v1, ext_session_lock_surface_v1, ext_session_lock_v1,
 };
 use wayland_protocols::xdg::{
     decoration::zv1::client::{
@@ -56,6 +59,13 @@ pub(crate) fn virtual_output(name: &str, width: i32, height: i32) -> Output {
     output
 }
 
+pub(crate) fn plug_monitor(state: &mut Lucompositor, name: &str, width: i32, height: i32) -> Output {
+    let output = virtual_output(name, width, height);
+    output.create_global::<Lucompositor>(&state.display_handle);
+    state.attach_output(&output);
+    output
+}
+
 #[derive(Default)]
 pub(crate) struct ClientRecorder {
     pub globals: Vec<(u32, String, u32)>,
@@ -64,6 +74,9 @@ pub(crate) struct ClientRecorder {
     pub relative_motions: Vec<(f64, f64)>,
     pub pointer_locked: bool,
     pub keyboard_enter_serial: Option<u32>,
+    pub session_locked: bool,
+    pub session_lock_finished: bool,
+    pub lock_surface_size: Option<(u32, u32)>,
     pub selection_offer: Option<wl_data_offer::WlDataOffer>,
     pub offered_mime_types: Vec<String>,
     pub copy_payload: Vec<u8>,
@@ -81,8 +94,8 @@ pub(crate) struct TestClient {
 
 pub(crate) struct TestToplevel {
     pub surface: wl_surface::WlSurface,
-    pub _xdg_surface: xdg_surface::XdgSurface,
-    pub _toplevel: xdg_toplevel::XdgToplevel,
+    pub _xdg_surface: Option<xdg_surface::XdgSurface>,
+    pub _toplevel: Option<xdg_toplevel::XdgToplevel>,
     pub _decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
 }
 
@@ -177,8 +190,8 @@ impl TestClient {
         self.pump(event_loop, state);
         TestToplevel {
             surface,
-            _xdg_surface: xdg_surface,
-            _toplevel: toplevel,
+            _xdg_surface: Some(xdg_surface),
+            _toplevel: Some(toplevel),
             _decoration: decoration,
         }
     }
@@ -268,6 +281,31 @@ impl TestClient {
         for _ in 0..4 {
             self.pump(event_loop, state);
         }
+    }
+
+    pub fn lock_session(
+        &mut self,
+        event_loop: &mut EventLoop<'static, Lucompositor>,
+        state: &mut Lucompositor,
+    ) -> (ext_session_lock_v1::ExtSessionLockV1, wl_surface::WlSurface) {
+        let qh = self.queue.handle();
+        let output: wl_output::WlOutput = self.bind("wl_output", 4);
+        let compositor: wl_compositor::WlCompositor = self.bind("wl_compositor", 6);
+        let manager: ext_session_lock_manager_v1::ExtSessionLockManagerV1 =
+            self.bind("ext_session_lock_manager_v1", 1);
+        let lock = manager.lock(&qh, ());
+        let surface = compositor.create_surface(&qh, ());
+        lock.get_lock_surface(&surface, &output, &qh, ());
+        self.pump(event_loop, state);
+        let (width, height) = self.recorder.lock_surface_size.expect("lock surface configured");
+        let toplevel = TestToplevel {
+            surface: surface.clone(),
+            _xdg_surface: None,
+            _toplevel: None,
+            _decoration: None,
+        };
+        self.attach_buffer(event_loop, state, &toplevel, width as i32, height as i32);
+        (lock, surface)
     }
 
     pub fn start_paste(&mut self, mime_type: &str) -> Option<UnixStream> {
@@ -691,4 +729,61 @@ pub(crate) fn paste(
         std::thread::sleep(Duration::from_millis(2));
     }
     None
+}
+
+impl Dispatch<wl_output::WlOutput, ()> for ClientRecorder {
+    fn event(
+        _: &mut Self,
+        _: &wl_output::WlOutput,
+        _: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ext_session_lock_manager_v1::ExtSessionLockManagerV1, ()> for ClientRecorder {
+    fn event(
+        _: &mut Self,
+        _: &ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+        _: ext_session_lock_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ext_session_lock_v1::ExtSessionLockV1, ()> for ClientRecorder {
+    fn event(
+        recorder: &mut Self,
+        _: &ext_session_lock_v1::ExtSessionLockV1,
+        event: ext_session_lock_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_session_lock_v1::Event::Locked => recorder.session_locked = true,
+            ext_session_lock_v1::Event::Finished => recorder.session_lock_finished = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ext_session_lock_surface_v1::ExtSessionLockSurfaceV1, ()> for ClientRecorder {
+    fn event(
+        recorder: &mut Self,
+        surface: &ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
+        event: ext_session_lock_surface_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_session_lock_surface_v1::Event::Configure { serial, width, height } = event {
+            surface.ack_configure(serial);
+            recorder.lock_surface_size = Some((width, height));
+        }
+    }
 }

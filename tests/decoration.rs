@@ -20,7 +20,9 @@ fn settings() -> TitlebarSettings {
         active_color: [0.2, 0.2, 0.2, 1.0],
         inactive_color: [0.1, 0.1, 0.1, 1.0],
         title_color: [1.0, 1.0, 1.0, 1.0],
+        inactive_title_color: [0.6, 0.6, 0.6, 1.0],
         border_color: [0.0, 0.0, 0.0, 1.0],
+        close_button: None,
     }
 }
 

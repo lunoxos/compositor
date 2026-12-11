@@ -27,7 +27,10 @@ use smithay::{
             EventLoop, LoopHandle,
             timer::{TimeoutAction, Timer},
         },
-        drm::control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
+        drm::{
+            ClientCapability, Device as _,
+            control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
+        },
         rustix::fs::OFlags,
         wayland_server::backend::GlobalId,
     },
@@ -233,6 +236,7 @@ pub fn init_tty(
     )?;
     let drm_fd = DrmDeviceFd::new(DeviceFd::from(device_fd));
     let (drm_device, drm_notifier) = DrmDevice::new(drm_fd.clone(), true)?;
+    enable_virtual_cursor_plane(&drm_device, &drm_fd);
     let gbm = GbmDevice::new(drm_fd.clone())?;
     let egl_display = unsafe { EGLDisplay::new(gbm.clone())? };
     let egl_context = EGLContext::new_with_priority(&egl_display, ContextPriority::RealTime)?;
@@ -405,6 +409,16 @@ pub fn init_tty(
     Ok(())
 }
 
+fn enable_virtual_cursor_plane(device: &DrmDevice, fd: &DrmDeviceFd) {
+    if !device.is_atomic() {
+        return;
+    }
+    match fd.set_client_capability(ClientCapability::CursorPlaneHotspot, true) {
+        Ok(()) => tracing::info!("cursor plane enabled for virtual GPUs"),
+        Err(error) => tracing::debug!(%error, "GPU does not take the cursor plane hotspot capability"),
+    }
+}
+
 fn retire_global(state: &Lucompositor, global: GlobalId) {
     state.display_handle.disable_global::<Lucompositor>(global.clone());
     let display_handle = state.display_handle.clone();
@@ -479,6 +493,7 @@ fn render_crtc(
             fallback_color,
         );
         entry.frame_in_flight = queued;
+        crate::frames::capture::capture_pending_frames(state, renderer, &entry.output);
         post_repaint(outcome, || {
             send_frame_callbacks(state, &entry.output, Some(Duration::from_secs(1)));
         });

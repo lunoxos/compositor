@@ -3,8 +3,10 @@ use std::{collections::HashMap, fmt};
 use smithay::{
     backend::renderer::{
         element::{
-            AsRenderElements, memory::MemoryRenderBufferRenderElement,
-            solid::SolidColorRenderElement, surface::WaylandSurfaceRenderElement,
+            AsRenderElements, Kind,
+            memory::MemoryRenderBufferRenderElement,
+            solid::SolidColorRenderElement,
+            surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
         },
         gles::GlesRenderer,
     },
@@ -95,12 +97,37 @@ fn layer_elements(
         .collect()
 }
 
+fn lock_elements(
+    state: &Lucompositor,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+) -> Vec<SceneElement> {
+    let Some(surface) = state.session_lock.surface_for(output) else {
+        return Vec::new();
+    };
+    let scale = Scale::from(output.current_scale().fractional_scale());
+    render_elements_from_surface_tree::<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>(
+        renderer,
+        surface.wl_surface(),
+        (0, 0),
+        scale,
+        1.0,
+        Kind::Unspecified,
+    )
+    .into_iter()
+    .map(SceneElement::from)
+    .collect()
+}
+
 pub fn scene_elements(
     state: &mut Lucompositor,
     renderer: &mut GlesRenderer,
     output: &Output,
     fullscreen_space: Option<&Space<Window>>,
 ) -> Option<Vec<SceneElement>> {
+    if state.is_locked() {
+        return Some(lock_elements(state, renderer, output));
+    }
     let mut decorations: HashMap<WlSurface, Vec<DecorationElement>> = if fullscreen_space.is_none()
     {
         decoration_elements(state, renderer, output)

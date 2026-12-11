@@ -1,3 +1,4 @@
+pub mod capture;
 pub mod cursor;
 pub mod decoration;
 pub mod scene;
@@ -43,6 +44,15 @@ pub fn send_frame_callbacks(
     throttle: Option<Duration>,
 ) {
     let frame_time = state.start_time.elapsed();
+    if let Some(surface) = state.session_lock.surface_for(output) {
+        send_frames_surface_tree(
+            surface.wl_surface(),
+            output,
+            frame_time,
+            throttle,
+            |_, _| Some(output.clone()),
+        );
+    }
     if let Some(fullscreen) = state.fullscreen_window_for_output(output) {
         fullscreen.window.send_frame(
             output,
