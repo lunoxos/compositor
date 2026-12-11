@@ -8,7 +8,7 @@ use gio::{
     prelude::{SettingsExt, SettingsExtManual},
 };
 use smithay::output::Scale;
-use std::{cell::Cell, error::Error, io, rc::Rc};
+use std::{cell::Cell, cell::RefCell, error::Error, io, rc::Rc};
 
 const SCHEMA_ID: &str = "org.lunox.compositor";
 const KEYBINDINGS_SCHEMA_ID: &str = "org.lunox.compositor.keybindings";
@@ -348,6 +348,10 @@ impl CompositorSettings {
         self.keybindings = Rc::new(Keybindings::build(&actions, &customs));
     }
 
+    pub fn mark_changed(&self) {
+        self.changed.set(true);
+    }
+
     pub fn poll(&mut self) -> bool {
         let context = gio::glib::MainContext::default();
         while context.iteration(false) {}
@@ -586,6 +590,93 @@ fn resolve_titlebar_font(own: &str, gnome: Option<&str>) -> String {
         .find(|font| !font.is_empty())
         .unwrap_or(DEFAULT_TITLE_FONT)
         .to_string()
+}
+
+pub fn watch_for_changes(notify: impl Fn() + Send + Sync + 'static) -> io::Result<()> {
+    std::thread::Builder::new()
+        .name("lunox-settings".into())
+        .spawn(move || {
+            let context = gio::glib::MainContext::new();
+            let result = context.with_thread_default(|| {
+                let notify: Rc<dyn Fn()> = Rc::new(notify);
+                let watched = match watched_settings(&notify) {
+                    Ok(watched) => watched,
+                    Err(error) => {
+                        tracing::error!(%error, "cannot watch settings; changes need a restart");
+                        return;
+                    }
+                };
+                let main_loop = gio::glib::MainLoop::new(Some(&context), false);
+                main_loop.run();
+                drop(watched);
+            });
+            if let Err(error) = result {
+                tracing::error!(%error, "cannot run the settings watcher");
+            }
+        })
+        .map(|_| ())
+}
+
+struct WatchedSettings {
+    _fixed: Vec<Settings>,
+    _custom: Rc<RefCell<Vec<Settings>>>,
+}
+
+fn watch(settings: &Settings, schema: &SettingsSchema, notify: &Rc<dyn Fn()>) {
+    let notify = notify.clone();
+    settings.connect_changed(None, move |_, _| notify());
+    for key in schema.list_keys() {
+        let _ = settings.value(&key);
+    }
+}
+
+fn watched_settings(notify: &Rc<dyn Fn()>) -> Result<WatchedSettings, Box<dyn Error>> {
+    let mut fixed = Vec::new();
+    for id in [SCHEMA_ID, KEYBINDINGS_SCHEMA_ID] {
+        let schema = find_schema(id)?;
+        let settings = Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
+        watch(&settings, &schema, notify);
+        fixed.push(settings);
+    }
+    for id in [GNOME_WM_SCHEMA_ID, GNOME_INTERFACE_SCHEMA_ID] {
+        if let Ok(schema) = find_schema(id) {
+            let settings = Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
+            watch(&settings, &schema, notify);
+            fixed.push(settings);
+        }
+    }
+
+    let custom_schema = find_schema(CUSTOM_KEYBINDING_SCHEMA_ID)?;
+    let custom = Rc::new(RefCell::new(Vec::new()));
+    let keybindings = fixed[1].clone();
+    let rebuild = {
+        let custom = custom.clone();
+        let notify = notify.clone();
+        move |keybindings: &Settings| {
+            let mut watched = custom.borrow_mut();
+            watched.clear();
+            for id in strings(keybindings, "custom-list") {
+                if !is_valid_custom_id(&id) {
+                    continue;
+                }
+                let path = format!("{CUSTOM_KEYBINDING_PATH}{id}/");
+                let settings = Settings::new_full(
+                    &custom_schema,
+                    None::<&gio::SettingsBackend>,
+                    Some(&path),
+                );
+                watch(&settings, &custom_schema, &notify);
+                watched.push(settings);
+            }
+        }
+    };
+    rebuild(&keybindings);
+    keybindings.connect_changed(Some("custom-list"), move |settings, _| rebuild(settings));
+
+    Ok(WatchedSettings {
+        _fixed: fixed,
+        _custom: custom,
+    })
 }
 
 fn find_compiled_schema(

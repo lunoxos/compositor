@@ -178,3 +178,53 @@ fn titlebars_are_cached_separately_for_each_monitor_scale() {
     assert_eq!(key(&surface, 1.0), key(&surface, 1.0));
     assert_ne!(key(&surface, 1.0), key(&surface, 1.25));
 }
+
+#[test]
+fn a_new_window_is_not_given_keyboard_focus_before_it_has_drawn_anything() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    state.attach_output(&crate::compositor::test_support::virtual_output("eDP-1", 1920, 1080));
+    let mut client = connect(&mut event_loop, &mut state);
+    let toplevel = client.create_toplevel(&mut event_loop, &mut state, None);
+    let keyboard = state.seat.get_keyboard().unwrap();
+    assert_eq!(keyboard.current_focus(), None);
+
+    client.attach_buffer(&mut event_loop, &mut state, &toplevel, 320, 240);
+    assert_eq!(
+        keyboard.current_focus(),
+        Some(server_toplevel(&state, &toplevel).wl_surface().clone())
+    );
+}
+
+#[test]
+fn a_closed_window_leaves_nothing_behind_in_any_window_list() {
+    use crate::core::window::TileSide;
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    state.attach_output(&crate::compositor::test_support::virtual_output("eDP-1", 1920, 1080));
+    let mut client = connect(&mut event_loop, &mut state);
+    let toplevel = client.create_toplevel(&mut event_loop, &mut state, None);
+    client.attach_buffer(&mut event_loop, &mut state, &toplevel, 320, 240);
+    let surface = server_toplevel(&state, &toplevel).wl_surface().clone();
+
+    state.maximize_window(&surface);
+    state.tile_window(&surface, TileSide::Left);
+    client.pump(&mut event_loop, &mut state);
+    assert!(state.window_mru.contains(&surface));
+
+    toplevel._toplevel.destroy();
+    toplevel._xdg_surface.destroy();
+    toplevel.surface.destroy();
+    client.pump(&mut event_loop, &mut state);
+
+    assert!(state.window_for_surface(&surface).is_none());
+    assert!(!state.maximized_windows.contains_key(&surface));
+    assert!(!state.tiled_windows.contains_key(&surface));
+    assert!(!state.minimized_windows.contains_key(&surface));
+    assert!(!state.fullscreen_windows.contains_key(&surface));
+    assert!(!state.hidden_workspace_windows.contains_key(&surface));
+    assert!(!state.hidden_workspace_fullscreen.contains_key(&surface));
+    assert!(!state.window_workspaces.contains_key(&surface));
+    assert!(!state.window_parents.contains_key(&surface));
+    assert!(!state.pending_placement.contains(&surface));
+    assert!(!state.window_mru.contains(&surface));
+    assert_eq!(state.seat.get_keyboard().unwrap().current_focus(), None);
+}

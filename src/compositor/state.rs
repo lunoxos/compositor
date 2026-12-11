@@ -42,6 +42,9 @@ use smithay::{
         shm::ShmState,
         socket::ListeningSocketSource,
         viewporter::ViewporterState,
+        cursor_shape::CursorShapeManagerState,
+        pointer_constraints::PointerConstraintsState,
+        relative_pointer::RelativePointerManagerState,
         xdg_activation::XdgActivationState,
         xwayland_shell::XWaylandShellState,
     },
@@ -84,6 +87,9 @@ pub struct Lucompositor {
     pub activation_state: XdgActivationState,
     pub security_context_state: SecurityContextState,
     pub viewporter_state: ViewporterState,
+    pub cursor_shape_state: CursorShapeManagerState,
+    pub pointer_constraints_state: PointerConstraintsState,
+    pub relative_pointer_state: RelativePointerManagerState,
     pub fractional_scale_manager_state: FractionalScaleManagerState,
     pub layer_shell_state: WlrLayerShellState,
     pub xwayland_shell_state: XWaylandShellState,
@@ -169,6 +175,9 @@ impl Lucompositor {
         let security_context_state =
             SecurityContextState::new::<Self, _>(&dh, client_is_unsandboxed);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
+        let cursor_shape_state = CursorShapeManagerState::new::<Self>(&dh);
+        let pointer_constraints_state = PointerConstraintsState::new::<Self>(&dh);
+        let relative_pointer_state = RelativePointerManagerState::new::<Self>(&dh);
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
         let foreign_toplevel_state = ForeignToplevelManagementState::new::<Self>(&dh);
         let workspace_state = WorkspaceState::new::<Self>(&dh);
@@ -252,6 +261,9 @@ impl Lucompositor {
             activation_state,
             security_context_state,
             viewporter_state,
+            cursor_shape_state,
+            pointer_constraints_state,
+            relative_pointer_state,
             fractional_scale_manager_state,
             shm_state,
             output_manager_state,

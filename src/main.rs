@@ -5,20 +5,15 @@ mod frames;
 mod wayland;
 
 use smithay::reexports::{
-    calloop::{
-        EventLoop,
-        timer::{TimeoutAction, Timer},
-    },
+    calloop::{EventLoop, ping::make_ping},
     wayland_server::Display,
 };
-use std::{env, time::Duration};
+use std::env;
 
 pub use compositor::Lucompositor;
 
 use backends::{Backend, select_backend};
 use compositor::{spawn, switcher};
-
-const SETTINGS_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     init_logging();
@@ -32,15 +27,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut state = Lucompositor::new(&mut event_loop, display)?;
     switcher::install(&mut state)?;
 
-    event_loop.handle().insert_source(
-        Timer::from_duration(SETTINGS_POLL_INTERVAL),
-        |_, _, state| {
+    let (settings_ping, settings_changed) = make_ping()?;
+    event_loop
+        .handle()
+        .insert_source(settings_changed, |_, _, state| {
+            state.settings.mark_changed();
             if state.settings.poll() {
                 state.apply_settings_changes();
             }
-            TimeoutAction::ToDuration(SETTINGS_POLL_INTERVAL)
-        },
-    )?;
+        })?;
+    core::settings::watch_for_changes(move || settings_ping.ping())?;
 
     let owns_session = backend == Backend::Tty;
     match backend {
@@ -70,6 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     event_loop.run(None, &mut state, |state| {
         state.sync_x11_window_positions();
+        state.restore_clipboard_if_orphaned();
     })?;
 
     drop(state);

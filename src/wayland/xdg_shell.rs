@@ -333,6 +333,7 @@ impl Lucompositor {
         self.raise_with_attached(&window);
         let grab = MoveSurfaceGrab::new(start_data, window, initial_window_location);
         pointer.set_grab(self, grab, serial, Focus::Clear);
+        self.show_grab_cursor(smithay::input::pointer::CursorIcon::Grabbing);
     }
 
     pub(crate) fn begin_window_resize(
@@ -370,6 +371,7 @@ impl Lucompositor {
             Rectangle::new(initial_window_location, initial_window_size),
         );
         pointer.set_grab(self, grab, serial, Focus::Clear);
+        self.show_grab_cursor(crate::core::pointer::resize_cursor_icon(edges));
     }
 
     pub(crate) fn popup_grab_targets_other_client(&self, surface: Option<&WlSurface>) -> bool {

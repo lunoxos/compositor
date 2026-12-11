@@ -6,7 +6,7 @@ use smithay::{
     input::{
         keyboard::{FilterResult, Keysym, keysyms},
         pointer::{
-            AxisFrame, ButtonEvent, Focus, GrabStartData, MotionEvent, RelativeMotionEvent,
+            AxisFrame, ButtonEvent, CursorIcon, Focus, GrabStartData, MotionEvent,
         },
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -17,6 +17,7 @@ use crate::{
     compositor::Lucompositor,
     core::{
         keybindings::{Action, Binding, Shortcut},
+        pointer::resize_cursor_icon,
         window::{
             TileSide,
             grabs::{MoveSurfaceGrab, ResizeSurfaceGrab},
@@ -128,70 +129,23 @@ impl Lucompositor {
                 );
             }
             InputEvent::PointerMotion { event, .. } => {
-                let outputs = output_geometries(&self.space);
-                if outputs.is_empty() {
-                    return;
-                }
-
                 let Some(pointer) = self.seat.get_pointer() else {
                     return;
                 };
-                let raw_location = pointer.current_location() + event.delta();
-                let Some(location) = clamp_pointer_to_outputs(raw_location, &outputs) else {
-                    return;
-                };
-
-                let serial = SERIAL_COUNTER.next_serial();
-                let under = self.surface_under(location);
-                pointer.relative_motion(
-                    self,
-                    under.clone(),
-                    &RelativeMotionEvent {
-                        delta: event.delta(),
-                        delta_unaccel: event.delta_unaccel(),
-                        time: event.time(),
-                    },
-                );
-                pointer.motion(
-                    self,
-                    under,
-                    &MotionEvent {
-                        location,
-                        serial,
-                        time: event.time(),
-                    },
-                );
-                pointer.frame(self);
+                let target = pointer.current_location() + event.delta();
+                self.pointer_moved(event.delta(), event.delta_unaccel(), target, event.time());
             }
             InputEvent::PointerMotionAbsolute { event, .. } => {
                 let outputs = output_geometries(&self.space);
                 let Some(bounds) = outputs_bounding_box(&outputs) else {
                     return;
                 };
-
-                let raw_pos = event.position_transformed(bounds.size) + bounds.loc.to_f64();
-                let Some(pos) = clamp_pointer_to_outputs(raw_pos, &outputs) else {
-                    return;
-                };
-
-                let serial = SERIAL_COUNTER.next_serial();
-
                 let Some(pointer) = self.seat.get_pointer() else {
                     return;
                 };
-
-                let under = self.surface_under(pos);
-
-                pointer.motion(
-                    self,
-                    under,
-                    &MotionEvent {
-                        location: pos,
-                        serial,
-                        time: event.time(),
-                    },
-                );
-                pointer.frame(self);
+                let target = event.position_transformed(bounds.size) + bounds.loc.to_f64();
+                let delta = target - pointer.current_location();
+                self.pointer_moved(delta, delta, target, event.time());
             }
             InputEvent::PointerButton { event, .. } => {
                 let Some(pointer) = self.seat.get_pointer() else {
@@ -259,6 +213,7 @@ impl Lucompositor {
                         Rectangle::new(initial_location, initial_size),
                     );
                     pointer.set_grab(self, grab, serial, Focus::Clear);
+                    self.show_grab_cursor(resize_cursor_icon(edges));
                 } else if let Some((window, titlebar_button)) = press_on_decoration
                     .and_then(|location| self.titlebar_button_at(location))
                 {
@@ -283,6 +238,7 @@ impl Lucompositor {
                     };
                     let grab = MoveSurfaceGrab::new(start_data, window, initial_location);
                     pointer.set_grab(self, grab, serial, Focus::Clear);
+                    self.show_grab_cursor(CursorIcon::Grabbing);
                 } else if ButtonState::Pressed == button_state
                     && !pointer.is_grabbed()
                     && !over_panel

@@ -361,7 +361,9 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
         &self.start_data
     }
 
-    fn unset(&mut self, _data: &mut Lucompositor) {}
+    fn unset(&mut self, data: &mut Lucompositor) {
+        data.cursor_status = smithay::input::pointer::CursorImageStatus::default_named();
+    }
 }
 
 #[cfg(test)]

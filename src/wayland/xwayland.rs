@@ -1,4 +1,4 @@
-use std::process::Stdio;
+use std::{os::fd::OwnedFd, process::Stdio};
 
 use smithay::{
     desktop::Window,
@@ -7,7 +7,10 @@ use smithay::{
         wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::{Logical, Rectangle, SERIAL_COUNTER},
-    wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+    wayland::{
+        selection::SelectionTarget,
+        xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+    },
     xwayland::{
         X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
         xwm::{
@@ -19,8 +22,28 @@ use smithay::{
 
 use crate::{
     compositor::Lucompositor,
-    core::{settings::AppearanceSettings, window::grabs::resize_grab::ResizeEdge},
+    core::{
+        settings::AppearanceSettings,
+        window::{grabs::resize_grab::ResizeEdge, managed_surface},
+    },
 };
+
+pub(crate) fn apply_root_cursor(wm: &mut X11Wm, cursors: &crate::frames::cursor::CursorManager) {
+    let Some(image) = cursors.theme_image(smithay::input::pointer::CursorIcon::Default) else {
+        return;
+    };
+    let (Ok(width), Ok(height), Ok(xhot), Ok(yhot)) = (
+        u16::try_from(image.width),
+        u16::try_from(image.height),
+        u16::try_from(image.xhot),
+        u16::try_from(image.yhot),
+    ) else {
+        return;
+    };
+    if let Err(error) = wm.set_cursor(&image.pixels_rgba, (width, height).into(), (xhot, yhot).into()) {
+        tracing::warn!(?error, "failed to set the Xwayland root cursor");
+    }
+}
 
 pub(crate) fn apply_xsettings(wm: &mut X11Wm, appearance: &AppearanceSettings) {
     let settings: [(String, XSettingValue); 4] = [
@@ -132,6 +155,27 @@ impl XwmHandler for Lucompositor {
         self.xwm
             .as_mut()
             .expect("X11 window manager is not running")
+    }
+
+    fn allow_selection_access(&mut self, _xwm: XwmId, _selection: SelectionTarget) -> bool {
+        let Some(focus) = self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus()) else {
+            return false;
+        };
+        self.space
+            .elements()
+            .any(|window| window.x11_surface().is_some() && managed_surface(window).as_ref() == Some(&focus))
+    }
+
+    fn send_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_type: String, fd: OwnedFd) {
+        self.x11_wants_selection(selection, mime_type, fd);
+    }
+
+    fn new_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
+        self.x11_selection_changed(selection, mime_types);
+    }
+
+    fn cleared_selection(&mut self, _xwm: XwmId, selection: SelectionTarget) {
+        self.x11_selection_cleared(selection);
     }
 
     fn new_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
@@ -363,6 +407,7 @@ impl Lucompositor {
                 ) {
                     Ok(mut xwm) => {
                         apply_xsettings(&mut xwm, &state.applied_appearance);
+                        apply_root_cursor(&mut xwm, &state.cursor_manager);
                         state.xwm = Some(xwm);
                         state.xdisplay = Some(display_number);
                         tracing::info!(display_number, "Xwayland is ready");

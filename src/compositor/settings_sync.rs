@@ -10,7 +10,7 @@ use crate::{
     core::settings::{
         AppearanceSettings, FractionalScalingMode, PointerAccelProfile, PointerSettings,
     },
-    wayland::xwayland::apply_xsettings,
+    wayland::xwayland::{apply_root_cursor, apply_xsettings},
 };
 
 fn apply_pointer_settings(device: &mut LibinputDevice, settings: PointerSettings) {
@@ -155,6 +155,7 @@ impl Lucompositor {
         self.apply_appearance_environment(&desired);
         if let Some(xwm) = self.xwm.as_mut() {
             apply_xsettings(xwm, &desired);
+            apply_root_cursor(xwm, &self.cursor_manager);
         }
         self.applied_appearance = desired;
     }

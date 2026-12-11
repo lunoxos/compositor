@@ -11,8 +11,15 @@ use smithay::{
         calloop::{Interest, Mode, PostAction, generic::Generic, timer::{TimeoutAction, Timer}},
         rustix::io::ioctl_fionbio,
     },
-    wayland::selection::data_device::{
-        SelectionRequestError, request_data_device_client_selection, set_data_device_selection,
+    wayland::selection::{
+        SelectionTarget,
+        data_device::{
+            SelectionRequestError, clear_data_device_selection,
+            request_data_device_client_selection, set_data_device_selection,
+        },
+        primary_selection::{
+            clear_primary_selection, request_primary_client_selection, set_primary_selection,
+        },
     },
 };
 
@@ -54,13 +61,36 @@ impl ClipboardData {
     }
 }
 
+#[derive(Clone, Debug)]
+pub enum CompositorSelection {
+    Kept(ClipboardData),
+    Xwayland,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClipboardOwner {
+    #[default]
+    Nobody,
+    Wayland,
+    Xwayland,
+    Compositor,
+}
+
 #[derive(Default)]
 pub(crate) struct ClipboardState {
     generation: u64,
-    captured: Vec<(String, Vec<u8>)>,
+    pub(crate) captured: Vec<(String, Vec<u8>)>,
     pending: usize,
     total_bytes: usize,
-    served_by_compositor: bool,
+    pub(crate) owner: ClipboardOwner,
+    primary_owner: ClipboardOwner,
+    probe_sink: Option<File>,
+}
+
+impl ClipboardState {
+    fn kept(&self) -> ClipboardData {
+        ClipboardData::new(self.captured.clone())
+    }
 }
 
 pub fn should_persist(mime_types: &[String]) -> bool {
@@ -82,12 +112,116 @@ pub fn capturable_mime_types(mime_types: &[String]) -> Vec<String> {
 }
 
 impl Lucompositor {
-    pub(crate) fn clipboard_selection_changed(&mut self, mime_types: Option<Vec<String>>) {
+    pub(crate) fn wayland_selection_changed(
+        &mut self,
+        target: SelectionTarget,
+        mime_types: Option<Vec<String>>,
+    ) {
+        if let Some(xwm) = self.xwm.as_mut()
+            && let Err(error) = xwm.new_selection(target, mime_types.clone())
+        {
+            tracing::debug!(?error, ?target, "failed to offer a Wayland selection to X11 apps");
+        }
+        let owner = if mime_types.is_some() {
+            ClipboardOwner::Wayland
+        } else {
+            ClipboardOwner::Nobody
+        };
+        match target {
+            SelectionTarget::Clipboard => {
+                self.clipboard.owner = owner;
+                self.clipboard_selection_changed(mime_types);
+            }
+            SelectionTarget::Primary => self.clipboard.primary_owner = owner,
+        }
+    }
+
+    pub(crate) fn x11_selection_changed(&mut self, target: SelectionTarget, mime_types: Vec<String>) {
+        match target {
+            SelectionTarget::Clipboard => {
+                set_data_device_selection::<Lucompositor>(
+                    &self.display_handle,
+                    &self.seat,
+                    mime_types.clone(),
+                    CompositorSelection::Xwayland,
+                );
+                self.clipboard.owner = ClipboardOwner::Xwayland;
+                self.clipboard_selection_changed(Some(mime_types));
+            }
+            SelectionTarget::Primary => {
+                set_primary_selection::<Lucompositor>(
+                    &self.display_handle,
+                    &self.seat,
+                    mime_types,
+                    CompositorSelection::Xwayland,
+                );
+                self.clipboard.primary_owner = ClipboardOwner::Xwayland;
+            }
+        }
+    }
+
+    pub(crate) fn x11_selection_cleared(&mut self, target: SelectionTarget) {
+        match target {
+            SelectionTarget::Clipboard if self.clipboard.owner == ClipboardOwner::Xwayland => {
+                if self.clipboard.pending == 0 && !self.clipboard.captured.is_empty() {
+                    self.keep_clipboard();
+                } else {
+                    clear_data_device_selection(&self.display_handle, &self.seat);
+                    self.clipboard.owner = ClipboardOwner::Nobody;
+                }
+            }
+            SelectionTarget::Primary if self.clipboard.primary_owner == ClipboardOwner::Xwayland => {
+                clear_primary_selection(&self.display_handle, &self.seat);
+                self.clipboard.primary_owner = ClipboardOwner::Nobody;
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn x11_wants_selection(&mut self, target: SelectionTarget, mime_type: String, fd: OwnedFd) {
+        match target {
+            SelectionTarget::Clipboard if self.clipboard.owner == ClipboardOwner::Compositor => {
+                let data = self.clipboard.kept();
+                self.serve_clipboard(mime_type, fd, &data);
+            }
+            SelectionTarget::Clipboard => {
+                if let Err(error) = request_data_device_client_selection(&self.seat, mime_type, fd) {
+                    tracing::debug!(?error, "X11 app asked for a clipboard nobody can provide");
+                }
+            }
+            SelectionTarget::Primary => {
+                if let Err(error) = request_primary_client_selection(&self.seat, mime_type, fd) {
+                    tracing::debug!(?error, "X11 app asked for a primary selection nobody can provide");
+                }
+            }
+        }
+    }
+
+    pub(crate) fn serve_compositor_selection(
+        &mut self,
+        target: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        selection: &CompositorSelection,
+    ) {
+        match selection {
+            CompositorSelection::Kept(data) => self.serve_clipboard(mime_type, fd, data),
+            CompositorSelection::Xwayland => {
+                let Some(xwm) = self.xwm.as_mut() else {
+                    return;
+                };
+                if let Err(error) = xwm.send_selection(target, mime_type, fd) {
+                    tracing::debug!(?error, "failed to read an X11 selection for a Wayland app");
+                }
+            }
+        }
+    }
+
+    fn clipboard_selection_changed(&mut self, mime_types: Option<Vec<String>>) {
         self.clipboard.generation += 1;
         self.clipboard.captured.clear();
         self.clipboard.pending = 0;
         self.clipboard.total_bytes = 0;
-        self.clipboard.served_by_compositor = false;
 
         let Some(mime_types) = mime_types else {
             return;
@@ -101,12 +235,31 @@ impl Lucompositor {
             return;
         }
         let generation = self.clipboard.generation;
+        let owner = self.clipboard.owner;
         self.handle
-            .insert_idle(move |state| state.start_clipboard_capture(generation, wanted));
+            .insert_idle(move |state| state.start_clipboard_capture(generation, owner, wanted));
     }
 
-    fn start_clipboard_capture(&mut self, generation: u64, mime_types: Vec<String>) {
-        if self.clipboard.generation != generation {
+    fn request_capture(&mut self, owner: ClipboardOwner, mime_type: &str, writer: OwnedFd) -> bool {
+        match owner {
+            ClipboardOwner::Wayland => {
+                request_data_device_client_selection(&self.seat, mime_type.to_string(), writer)
+                    .map_err(|error| tracing::debug!(?error, %mime_type, "clipboard source refused a type"))
+                    .is_ok()
+            }
+            ClipboardOwner::Xwayland => match self.xwm.as_mut() {
+                Some(xwm) => xwm
+                    .send_selection(SelectionTarget::Clipboard, mime_type.to_string(), writer)
+                    .map_err(|error| tracing::debug!(?error, %mime_type, "X11 clipboard refused a type"))
+                    .is_ok(),
+                None => false,
+            },
+            ClipboardOwner::Nobody | ClipboardOwner::Compositor => false,
+        }
+    }
+
+    fn start_clipboard_capture(&mut self, generation: u64, owner: ClipboardOwner, mime_types: Vec<String>) {
+        if self.clipboard.generation != generation || self.clipboard.owner != owner {
             return;
         }
         for mime_type in mime_types {
@@ -121,10 +274,7 @@ impl Lucompositor {
                 tracing::warn!(?error, "failed to configure clipboard transfer stream");
                 return;
             }
-            if let Err(error) =
-                request_data_device_client_selection(&self.seat, mime_type.clone(), writer.into())
-            {
-                tracing::debug!(?error, %mime_type, "clipboard source refused a type");
+            if !self.request_capture(owner, &mime_type, writer.into()) {
                 continue;
             }
             let mut bytes = Vec::new();
@@ -200,31 +350,48 @@ impl Lucompositor {
     }
 
     pub(crate) fn restore_clipboard_if_orphaned(&mut self) {
-        if self.clipboard.served_by_compositor
+        if self.clipboard.owner != ClipboardOwner::Wayland
             || self.clipboard.pending > 0
             || self.clipboard.captured.is_empty()
         {
             return;
         }
-        let Ok((_probe_reader, probe_writer)) = UnixStream::pair() else {
+        if self.clipboard.probe_sink.is_none() {
+            self.clipboard.probe_sink = File::open("/dev/null").ok();
+        }
+        let Some(probe_fd) = self
+            .clipboard
+            .probe_sink
+            .as_ref()
+            .and_then(|sink| sink.try_clone().ok())
+        else {
             return;
         };
         let orphaned = matches!(
-            request_data_device_client_selection(&self.seat, PROBE_MIME.to_string(), probe_writer.into()),
+            request_data_device_client_selection(&self.seat, PROBE_MIME.to_string(), probe_fd.into()),
             Err(SelectionRequestError::NoSelection)
         );
         if !orphaned {
             return;
         }
-        let data = ClipboardData::new(self.clipboard.captured.clone());
+        self.keep_clipboard();
+    }
+
+    fn keep_clipboard(&mut self) {
+        let data = self.clipboard.kept();
         let mime_types = data.mime_types();
         set_data_device_selection::<Lucompositor>(
             &self.display_handle,
             &self.seat,
             mime_types.clone(),
-            data,
+            CompositorSelection::Kept(data),
         );
-        self.clipboard.served_by_compositor = true;
+        self.clipboard.owner = ClipboardOwner::Compositor;
+        if let Some(xwm) = self.xwm.as_mut()
+            && let Err(error) = xwm.new_selection(SelectionTarget::Clipboard, Some(mime_types.clone()))
+        {
+            tracing::debug!(?error, "failed to offer the kept clipboard to X11 apps");
+        }
         tracing::info!(?mime_types, "kept clipboard contents after the source app went away");
     }
 

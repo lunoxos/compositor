@@ -15,13 +15,13 @@ use smithay::{
     input::{
         Seat, SeatHandler, SeatState,
         dnd::{DnDGrab, DndGrabHandler, GrabType, Source},
-        pointer::Focus,
+        pointer::{Focus, PointerHandle},
     },
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
-    utils::Serial,
+    utils::{Logical, Point, Serial},
     wayland::{
         output::OutputHandler,
-        pointer_constraints::PointerConstraintsHandler,
+        pointer_constraints::{PointerConstraint, PointerConstraintsHandler, with_pointer_constraint},
         security_context::{
             SecurityContext, SecurityContextHandler, SecurityContextListenerSource,
         },
@@ -39,7 +39,7 @@ use smithay::{
 
 use crate::{
     compositor::{ClientState, Lucompositor},
-    wayland::clipboard::ClipboardData,
+    wayland::clipboard::CompositorSelection,
 };
 
 impl SeatHandler for Lucompositor {
@@ -71,10 +71,36 @@ impl SeatHandler for Lucompositor {
     }
 }
 
-impl PointerConstraintsHandler for Lucompositor {}
+impl smithay::input::tablet::TabletSeatHandler for Lucompositor {
+    type ToolFocus = WlSurface;
+}
+
+impl PointerConstraintsHandler for Lucompositor {
+    fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
+        if let Some(origin) = self.surface_origin_under_pointer(surface, pointer) {
+            self.activate_pointer_constraint(surface, pointer, pointer.current_location() - origin);
+        }
+    }
+
+    fn cursor_position_hint(
+        &mut self,
+        surface: &WlSurface,
+        pointer: &PointerHandle<Self>,
+        location: Point<f64, Logical>,
+    ) {
+        let locked = with_pointer_constraint(surface, pointer, |constraint| {
+            constraint.is_some_and(|constraint| {
+                constraint.is_active() && matches!(&*constraint, PointerConstraint::Locked(_))
+            })
+        });
+        if locked && let Some(origin) = self.surface_origin_under_pointer(surface, pointer) {
+            pointer.set_location(origin + location);
+        }
+    }
+}
 
 impl SelectionHandler for Lucompositor {
-    type SelectionUserData = ClipboardData;
+    type SelectionUserData = CompositorSelection;
 
     fn new_selection(
         &mut self,
@@ -82,12 +108,9 @@ impl SelectionHandler for Lucompositor {
         source: Option<SelectionSource>,
         _seat: Seat<Self>,
     ) {
-        if ty != SelectionTarget::Clipboard {
-            return;
-        }
         let mime_types = source.as_ref().map(|source| source.mime_types());
-        tracing::debug!(?mime_types, "Wayland client changed the clipboard");
-        self.clipboard_selection_changed(mime_types);
+        tracing::debug!(selection = ?ty, ?mime_types, "Wayland client changed a selection");
+        self.wayland_selection_changed(ty, mime_types);
     }
 
     fn send_selection(
@@ -98,12 +121,7 @@ impl SelectionHandler for Lucompositor {
         _seat: Seat<Self>,
         data: &Self::SelectionUserData,
     ) {
-        if ty != SelectionTarget::Clipboard {
-            tracing::warn!(selection = ?ty, "unsupported compositor selection requested");
-            return;
-        }
-
-        self.serve_clipboard(mime_type, fd, data);
+        self.serve_compositor_selection(ty, mime_type, fd, data);
     }
 }
 

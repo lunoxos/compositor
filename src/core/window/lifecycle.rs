@@ -303,7 +303,6 @@ impl Lucompositor {
             .insert(wl_surface.clone(), self.active_workspace);
         self.record_window_mru(&wl_surface);
         self.pending_placement.insert(wl_surface);
-        self.focus_window_from_pointer(window, SERIAL_COUNTER.next_serial());
     }
 
     pub(crate) fn output_for_new_window(&self) -> Option<Output> {
@@ -327,15 +326,13 @@ impl Lucompositor {
             return;
         }
         self.pending_placement.remove(surface);
-        if self.maximized_windows.contains_key(surface)
+        let keeps_geometry = self.maximized_windows.contains_key(surface)
             || self.tiled_windows.contains_key(surface)
-            || self.fullscreen_windows.contains_key(surface)
-        {
-            return;
+            || self.fullscreen_windows.contains_key(surface);
+        if !keeps_geometry && let Some(location) = self.new_window_location(&window, size) {
+            self.space.map_element(window.clone(), location, false);
         }
-        if let Some(location) = self.new_window_location(&window, size) {
-            self.space.map_element(window, location, false);
-        }
+        self.focus_window_from_pointer(window, SERIAL_COUNTER.next_serial());
     }
 
     pub(crate) fn new_window_location(

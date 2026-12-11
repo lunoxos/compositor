@@ -130,6 +130,10 @@ impl CursorManager {
         self.cursors.clear();
     }
 
+    pub fn theme_image(&self, icon: CursorIcon) -> Option<Image> {
+        load_image(&self.theme, icon, self.size)
+    }
+
     fn cursor_for(&mut self, icon: CursorIcon, scale: f64) -> &CachedCursor {
         let target = cursor_target_px(self.size, scale);
         let key = (icon, target);
@@ -156,36 +160,30 @@ fn cursor_target_px(size: u32, scale: f64) -> u32 {
     }
 }
 
+fn load_image(theme: &CursorTheme, icon: CursorIcon, size: u32) -> Option<Image> {
+    std::iter::once(icon.name())
+        .chain(icon.alt_names().iter().copied())
+        .find_map(|name| {
+            let data = std::fs::read(theme.load_icon(name)?).ok()?;
+            let images = parse_xcursor(&data)?;
+            choose_cursor_image(&images, size).cloned()
+        })
+}
+
 fn load_cursor(theme: &CursorTheme, icon: CursorIcon, size: u32) -> Option<CachedCursor> {
-    for name in std::iter::once(icon.name()).chain(icon.alt_names().iter().copied()) {
-        let Some(path) = theme.load_icon(name) else {
-            continue;
-        };
-        let Ok(data) = std::fs::read(path) else {
-            continue;
-        };
-        let Some(images) = parse_xcursor(&data) else {
-            continue;
-        };
-        let Some(image) = choose_cursor_image(&images, size) else {
-            continue;
-        };
-
-        let buffer = MemoryRenderBuffer::from_slice(
-            &image.pixels_rgba,
-            Fourcc::Abgr8888,
-            (image.width as i32, image.height as i32),
-            1,
-            Transform::Normal,
-            None,
-        );
-        return Some(CachedCursor {
-            buffer,
-            hotspot: Point::<i32, Physical>::from((image.xhot as i32, image.yhot as i32)),
-        });
-    }
-
-    None
+    let image = load_image(theme, icon, size)?;
+    let buffer = MemoryRenderBuffer::from_slice(
+        &image.pixels_rgba,
+        Fourcc::Abgr8888,
+        (image.width as i32, image.height as i32),
+        1,
+        Transform::Normal,
+        None,
+    );
+    Some(CachedCursor {
+        buffer,
+        hotspot: Point::<i32, Physical>::from((image.xhot as i32, image.yhot as i32)),
+    })
 }
 
 fn choose_cursor_image(images: &[Image], size: u32) -> Option<&Image> {
