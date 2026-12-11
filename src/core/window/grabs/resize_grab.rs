@@ -88,6 +88,23 @@ impl PointerGrab<Lucompositor> for ResizeSurfaceGrab {
         handle.motion(data, None, event);
 
         let delta = event.location - self.start_data.location;
+        if let Some(x11) = self.window.x11_surface() {
+            self.last_window_size = compute_resized_size(
+                self.initial_rect.size,
+                delta,
+                self.edges,
+                x11.min_size().unwrap_or_default(),
+                x11.max_size().unwrap_or_default(),
+            );
+            let moved = compute_resized_location(self.edges, self.initial_rect, self.last_window_size);
+            let location = Point::from((
+                moved.x.unwrap_or(self.initial_rect.loc.x),
+                moved.y.unwrap_or(self.initial_rect.loc.y),
+            ));
+            let _ = x11.configure(Rectangle::new(location, self.last_window_size));
+            data.space.map_element(self.window.clone(), location, false);
+            return;
+        }
         let Some(xdg) = self.window.toplevel() else {
             return;
         };
@@ -131,9 +148,7 @@ impl PointerGrab<Lucompositor> for ResizeSurfaceGrab {
     ) {
         handle.button(data, event);
 
-        const BTN_LEFT: u32 = 0x110;
-
-        if !handle.current_pressed().contains(&BTN_LEFT) {
+        if !handle.current_pressed().contains(&self.start_data.button) {
             handle.unset_grab(self, data, event.serial, event.time, true);
 
             if let Some(xdg) = self.window.toplevel() {

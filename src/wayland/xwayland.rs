@@ -6,15 +6,21 @@ use smithay::{
         calloop::LoopHandle,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{Rectangle, SERIAL_COUNTER},
+    utils::{Logical, Rectangle, SERIAL_COUNTER},
     wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
     xwayland::{
         X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
-        xwm::{Reorder, ResizeEdge as X11ResizeEdge, XwmId, settings::Value as XSettingValue},
+        xwm::{
+            Reorder, ResizeEdge as X11ResizeEdge, WmWindowProperty, XwmId,
+            settings::Value as XSettingValue,
+        },
     },
 };
 
-use crate::{compositor::Lucompositor, core::settings::AppearanceSettings};
+use crate::{
+    compositor::Lucompositor,
+    core::{settings::AppearanceSettings, window::grabs::resize_grab::ResizeEdge},
+};
 
 pub(crate) fn apply_xsettings(wm: &mut X11Wm, appearance: &AppearanceSettings) {
     let settings: [(String, XSettingValue); 4] = [
@@ -40,12 +46,51 @@ pub(crate) fn apply_xsettings(wm: &mut X11Wm, appearance: &AppearanceSettings) {
     }
 }
 
+pub(crate) fn resize_edge_from_x11(edge: X11ResizeEdge) -> ResizeEdge {
+    match edge {
+        X11ResizeEdge::Top => ResizeEdge::TOP,
+        X11ResizeEdge::Bottom => ResizeEdge::BOTTOM,
+        X11ResizeEdge::Left => ResizeEdge::LEFT,
+        X11ResizeEdge::Right => ResizeEdge::RIGHT,
+        X11ResizeEdge::TopLeft => ResizeEdge::TOP_LEFT,
+        X11ResizeEdge::TopRight => ResizeEdge::TOP_RIGHT,
+        X11ResizeEdge::BottomLeft => ResizeEdge::BOTTOM_LEFT,
+        X11ResizeEdge::BottomRight => ResizeEdge::BOTTOM_RIGHT,
+    }
+}
+
+pub(crate) fn apply_configure_request(
+    current: Rectangle<i32, Logical>,
+    x: Option<i32>,
+    y: Option<i32>,
+    w: Option<u32>,
+    h: Option<u32>,
+) -> Rectangle<i32, Logical> {
+    let mut geometry = current;
+    if let Some(x) = x {
+        geometry.loc.x = x;
+    }
+    if let Some(y) = y {
+        geometry.loc.y = y;
+    }
+    if let Some(w) = w {
+        geometry.size.w = (w as i32).max(1);
+    }
+    if let Some(h) = h {
+        geometry.size.h = (h as i32).max(1);
+    }
+    geometry
+}
+
 impl XWaylandShellHandler for Lucompositor {
     fn xwayland_shell_state(&mut self) -> &mut XWaylandShellState {
         &mut self.xwayland_shell_state
     }
 
     fn surface_associated(&mut self, _xwm: XwmId, wl_surface: WlSurface, window: X11Surface) {
+        if window.is_override_redirect() {
+            return;
+        }
         self.window_workspaces
             .entry(wl_surface.clone())
             .or_insert(self.active_workspace);
@@ -56,6 +101,29 @@ impl XWaylandShellHandler for Lucompositor {
             window.class(),
         );
         self.focus_window(&wl_surface);
+    }
+}
+
+impl Lucompositor {
+    fn element_for_x11(&self, window: &X11Surface) -> Option<Window> {
+        self.all_windows()
+            .find(|element| element.x11_surface() == Some(window))
+    }
+
+    fn x11_managed_surface(&self, window: &X11Surface) -> Option<WlSurface> {
+        if window.is_override_redirect() {
+            return None;
+        }
+        window.wl_surface()
+    }
+
+    fn forget_x11_window(&mut self, window: &X11Surface) {
+        if let Some(surface) = self.x11_managed_surface(window) {
+            self.destroy_window(&surface);
+        }
+        if let Some(element) = self.element_for_x11(window) {
+            self.space.unmap_elem(&element);
+        }
     }
 }
 
@@ -71,25 +139,22 @@ impl XwmHandler for Lucompositor {
     fn new_override_redirect_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
 
     fn map_window_request(&mut self, _xwm: XwmId, window: X11Surface) {
-        if window.set_mapped(true).is_err() {
+        if let Err(error) = window.set_mapped(true) {
+            tracing::warn!(?error, "failed to map X11 window");
             return;
         }
 
         let x11_window = Window::new_x11_window(window.clone());
-        let size = x11_window.geometry().size;
+        let size = window.last_configure().size;
         let location = self
             .new_window_location(&x11_window, size)
             .unwrap_or_else(|| (0, 0).into());
         self.space
             .map_element(x11_window.clone(), location, false);
 
-        if let Some(surface) = window.wl_surface() {
-            self.window_workspaces
-                .insert(surface.clone(), self.active_workspace);
-            self.record_window_mru(&surface);
+        if let Err(error) = window.configure(Rectangle::new(location, size)) {
+            tracing::warn!(?error, "failed to configure X11 window");
         }
-
-        let _ = window.configure(Rectangle::new(location, size));
         self.focus_window_from_pointer(x11_window, SERIAL_COUNTER.next_serial());
     }
 
@@ -100,63 +165,66 @@ impl XwmHandler for Lucompositor {
     }
 
     fn unmapped_window(&mut self, _xwm: XwmId, window: X11Surface) {
-        let element = self
-            .space
-            .elements()
-            .find(|element| element.x11_surface() == Some(&window))
-            .cloned();
-        if let Some(element) = element {
-            self.space.unmap_elem(&element);
-        }
+        self.forget_x11_window(&window);
         if !window.is_override_redirect() {
             let _ = window.set_mapped(false);
         }
     }
 
     fn destroyed_window(&mut self, _xwm: XwmId, window: X11Surface) {
-        let element = self
-            .space
-            .elements()
-            .find(|element| element.x11_surface() == Some(&window))
-            .cloned();
-        if let Some(element) = element {
-            if let Some(surface) = element.x11_surface().and_then(|surface| surface.wl_surface()) {
-                self.destroy_window(&surface);
-            } else {
-                self.space.unmap_elem(&element);
-            }
-        } else if let Some(surface) = window.wl_surface() {
-            self.destroy_window(&surface);
-        }
+        self.forget_x11_window(&window);
     }
 
     fn configure_request(
         &mut self,
         _xwm: XwmId,
         window: X11Surface,
-        _x: Option<i32>,
-        _y: Option<i32>,
+        x: Option<i32>,
+        y: Option<i32>,
         w: Option<u32>,
         h: Option<u32>,
         _reorder: Option<Reorder>,
     ) {
-        let mut geometry = window.last_configure();
-        if let Some(w) = w {
-            geometry.size.w = w as i32;
+        let managed = self.x11_managed_surface(&window);
+        let locked = managed.as_ref().is_some_and(|surface| {
+            self.maximized_windows.contains_key(surface)
+                || self.tiled_windows.contains_key(surface)
+                || self.fullscreen_windows.contains_key(surface)
+        });
+        let current = window.last_configure();
+        let geometry = if locked {
+            current
+        } else {
+            apply_configure_request(current, x, y, w, h)
+        };
+        if let Err(error) = window.configure(geometry) {
+            tracing::debug!(?error, "failed to answer X11 configure request");
         }
-        if let Some(h) = h {
-            geometry.size.h = h as i32;
+        if locked {
+            return;
         }
-        let _ = window.configure(geometry);
+        let element = self
+            .space
+            .elements()
+            .find(|element| element.x11_surface() == Some(&window))
+            .cloned();
+        if let Some(element) = element
+            && self.space.element_location(&element) != Some(geometry.loc)
+        {
+            self.space.map_element(element, geometry.loc, false);
+        }
     }
 
     fn configure_notify(
         &mut self,
         _xwm: XwmId,
         window: X11Surface,
-        geometry: Rectangle<i32, smithay::utils::Logical>,
+        geometry: Rectangle<i32, Logical>,
         _above: Option<u32>,
     ) {
+        if !window.is_override_redirect() {
+            return;
+        }
         let element = self
             .space
             .elements()
@@ -167,20 +235,88 @@ impl XwmHandler for Lucompositor {
         }
     }
 
+    fn property_notify(&mut self, _xwm: XwmId, window: X11Surface, property: WmWindowProperty) {
+        if !matches!(property, WmWindowProperty::Title | WmWindowProperty::Class) {
+            return;
+        }
+        if let Some(surface) = self.x11_managed_surface(&window) {
+            self.foreign_toplevel_state
+                .update_metadata(&surface, window.title(), window.class());
+            self.switcher_refresh_titles();
+        }
+    }
+
+    fn maximize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if let Some(surface) = self.x11_managed_surface(&window) {
+            self.maximize_window(&surface);
+        }
+    }
+
+    fn unmaximize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if let Some(surface) = self.x11_managed_surface(&window) {
+            self.restore_maximized_window(&surface, None);
+        }
+    }
+
+    fn fullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if let Some(surface) = self.x11_managed_surface(&window) {
+            self.fullscreen_window(&surface, None);
+        }
+    }
+
+    fn unfullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if let Some(surface) = self.x11_managed_surface(&window) {
+            self.leave_fullscreen(&surface);
+        }
+    }
+
+    fn minimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if let Some(surface) = self.x11_managed_surface(&window) {
+            self.minimize_window(&surface);
+        }
+    }
+
+    fn unminimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if let Some(surface) = self.x11_managed_surface(&window) {
+            self.restore_window(&surface);
+        }
+    }
+
     fn resize_request(
         &mut self,
         _xwm: XwmId,
-        _window: X11Surface,
+        window: X11Surface,
         _button: u32,
-        _edges: X11ResizeEdge,
+        edges: X11ResizeEdge,
     ) {
+        let Some(surface) = self.x11_managed_surface(&window) else {
+            return;
+        };
+        let Some(start_data) = self.seat.get_pointer().and_then(|p| p.grab_start_data()) else {
+            return;
+        };
+        self.begin_window_resize(
+            &surface,
+            start_data,
+            resize_edge_from_x11(edges),
+            SERIAL_COUNTER.next_serial(),
+        );
     }
 
-    fn move_request(&mut self, _xwm: XwmId, _window: X11Surface, _button: u32) {}
+    fn move_request(&mut self, _xwm: XwmId, window: X11Surface, _button: u32) {
+        let Some(surface) = self.x11_managed_surface(&window) else {
+            return;
+        };
+        let Some(start_data) = self.seat.get_pointer().and_then(|p| p.grab_start_data()) else {
+            return;
+        };
+        self.begin_window_move(&surface, start_data, SERIAL_COUNTER.next_serial());
+    }
 
     fn disconnected(&mut self, _xwm: XwmId) {
         self.xwm = None;
         self.xdisplay = None;
+        self.child_environment.remove("DISPLAY");
     }
 }
 
@@ -189,10 +325,18 @@ impl Lucompositor {
         &mut self,
         handle: &LoopHandle<'static, Lucompositor>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let xwayland_env: Vec<(String, String)> = ["XCURSOR_THEME", "XCURSOR_SIZE"]
+            .into_iter()
+            .filter_map(|key| {
+                self.child_environment
+                    .get(key)
+                    .map(|value| (key.to_string(), value.to_string()))
+            })
+            .collect();
         let (xwayland, client) = XWayland::spawn(
             &self.display_handle,
             None::<u32>,
-            std::iter::empty::<(String, String)>(),
+            xwayland_env,
             std::iter::empty::<String>(),
             true,
             Stdio::null(),
@@ -201,9 +345,8 @@ impl Lucompositor {
         )?;
 
         let display_number = xwayland.display_number();
-        unsafe {
-            std::env::set_var("DISPLAY", format!(":{display_number}"));
-        }
+        self.child_environment
+            .set("DISPLAY", format!(":{display_number}"));
 
         let display_handle = self.display_handle.clone();
         let loop_handle = handle.clone();
@@ -219,8 +362,7 @@ impl Lucompositor {
                     client.clone(),
                 ) {
                     Ok(mut xwm) => {
-                        let appearance = state.settings.appearance();
-                        apply_xsettings(&mut xwm, &appearance);
+                        apply_xsettings(&mut xwm, &state.applied_appearance);
                         state.xwm = Some(xwm);
                         state.xdisplay = Some(display_number);
                         tracing::info!(display_number, "Xwayland is ready");
@@ -230,10 +372,16 @@ impl Lucompositor {
                     }
                 }
             }
-            XWaylandEvent::Error => tracing::error!("Xwayland failed to start"),
+            XWaylandEvent::Error => {
+                state.child_environment.remove("DISPLAY");
+                tracing::error!("Xwayland failed to start")
+            }
         })?;
 
         Ok(())
     }
 }
 
+#[cfg(test)]
+#[path = "../../tests/xwayland.rs"]
+mod tests;

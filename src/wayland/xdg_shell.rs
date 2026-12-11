@@ -27,7 +27,10 @@ use smithay::{
 
 use crate::{
     compositor::Lucompositor,
-    core::window::grabs::{MoveSurfaceGrab, ResizeSurfaceGrab},
+    core::window::{
+        grabs::{MoveSurfaceGrab, ResizeSurfaceGrab, resize_grab::ResizeEdge},
+        managed_surface,
+    },
 };
 
 impl XdgShellHandler for Lucompositor {
@@ -44,11 +47,19 @@ impl XdgShellHandler for Lucompositor {
     }
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        self.maximize_window(&surface);
+        if self.window_for_surface(surface.wl_surface()).is_none() {
+            surface.send_configure();
+            return;
+        }
+        self.maximize_window(surface.wl_surface());
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
-        self.restore_maximized_window(&surface, None);
+        if self.window_for_surface(surface.wl_surface()).is_none() {
+            surface.send_configure();
+            return;
+        }
+        self.restore_maximized_window(surface.wl_surface(), None);
     }
 
     fn fullscreen_request(
@@ -56,11 +67,15 @@ impl XdgShellHandler for Lucompositor {
         surface: ToplevelSurface,
         requested_output: Option<WlOutput>,
     ) {
-        self.fullscreen_window(&surface, requested_output);
+        self.fullscreen_window(surface.wl_surface(), requested_output);
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
-        self.leave_fullscreen(&surface);
+        if self.window_for_surface(surface.wl_surface()).is_none() {
+            surface.send_configure();
+            return;
+        }
+        self.leave_fullscreen(surface.wl_surface());
     }
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
@@ -96,31 +111,7 @@ impl XdgShellHandler for Lucompositor {
         let wl_surface = surface.wl_surface();
 
         if let Some(start_data) = check_grab(&seat, wl_surface, serial) {
-            let Some(pointer) = seat.get_pointer() else {
-                return;
-            };
-            let Some(window) = self.window_for_surface(wl_surface) else {
-                return;
-            };
-            let window = if self.settings.attach_modal_dialogs() {
-                self.root_parent_window(&window)
-            } else {
-                window
-            };
-            if window
-                .toplevel()
-                .is_some_and(|t| self.fullscreen_windows.contains_key(t.wl_surface()))
-            {
-                return;
-            }
-            let Some(initial_window_location) = self.space.element_location(&window) else {
-                return;
-            };
-            self.raise_with_attached(&window);
-
-            let grab = MoveSurfaceGrab::new(start_data, window, initial_window_location);
-
-            pointer.set_grab(self, grab, serial, Focus::Clear);
+            self.begin_window_move(wl_surface, start_data, serial);
         }
     }
 
@@ -138,31 +129,7 @@ impl XdgShellHandler for Lucompositor {
         let wl_surface = surface.wl_surface();
 
         if let Some(start_data) = check_grab(&seat, wl_surface, serial) {
-            let Some(pointer) = seat.get_pointer() else {
-                return;
-            };
-            let Some(window) = self.window_for_surface(wl_surface) else {
-                return;
-            };
-            let Some(initial_window_location) = self.space.element_location(&window) else {
-                return;
-            };
-            let initial_window_size = window.geometry().size;
-
-            surface.with_pending_state(|state| {
-                state.states.set(xdg_toplevel::State::Resizing);
-            });
-
-            surface.send_pending_configure();
-
-            let grab = ResizeSurfaceGrab::start(
-                start_data,
-                window,
-                edges.into(),
-                Rectangle::new(initial_window_location, initial_window_size),
-            );
-
-            pointer.set_grab(self, grab, serial, Focus::Clear);
+            self.begin_window_resize(wl_surface, start_data, edges.into(), serial);
         }
     }
 
@@ -340,6 +307,71 @@ pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: 
 }
 
 impl Lucompositor {
+    pub(crate) fn begin_window_move(
+        &mut self,
+        wl_surface: &WlSurface,
+        start_data: PointerGrabStartData<Lucompositor>,
+        serial: Serial,
+    ) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let Some(window) = self.window_for_surface(wl_surface) else {
+            return;
+        };
+        let window = if self.settings.attach_modal_dialogs() {
+            self.root_parent_window(&window)
+        } else {
+            window
+        };
+        if managed_surface(&window).is_some_and(|surface| self.fullscreen_windows.contains_key(&surface)) {
+            return;
+        }
+        let Some(initial_window_location) = self.space.element_location(&window) else {
+            return;
+        };
+        self.raise_with_attached(&window);
+        let grab = MoveSurfaceGrab::new(start_data, window, initial_window_location);
+        pointer.set_grab(self, grab, serial, Focus::Clear);
+    }
+
+    pub(crate) fn begin_window_resize(
+        &mut self,
+        wl_surface: &WlSurface,
+        start_data: PointerGrabStartData<Lucompositor>,
+        edges: ResizeEdge,
+        serial: Serial,
+    ) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let Some(window) = self.window_for_surface(wl_surface) else {
+            return;
+        };
+        if self.fullscreen_windows.contains_key(wl_surface)
+            || self.maximized_windows.contains_key(wl_surface)
+        {
+            return;
+        }
+        let Some(initial_window_location) = self.space.element_location(&window) else {
+            return;
+        };
+        let initial_window_size = window.geometry().size;
+        if let Some(toplevel) = window.toplevel() {
+            toplevel.with_pending_state(|state| {
+                state.states.set(xdg_toplevel::State::Resizing);
+            });
+            toplevel.send_pending_configure();
+        }
+        let grab = ResizeSurfaceGrab::start(
+            start_data,
+            window,
+            edges,
+            Rectangle::new(initial_window_location, initial_window_size),
+        );
+        pointer.set_grab(self, grab, serial, Focus::Clear);
+    }
+
     pub(crate) fn popup_grab_targets_other_client(&self, surface: Option<&WlSurface>) -> bool {
         self.popup_grab
             .as_ref()

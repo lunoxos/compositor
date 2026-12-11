@@ -42,6 +42,7 @@ pub struct WorkspaceState {
     groups: HashMap<ExtWorkspaceManagerV1, ExtWorkspaceGroupHandleV1>,
     workspaces: HashMap<ExtWorkspaceManagerV1, Vec<ExtWorkspaceHandleV1>>,
     indices: HashMap<ExtWorkspaceHandleV1, usize>,
+    pending_activation: HashMap<ExtWorkspaceManagerV1, usize>,
     display_handle: DisplayHandle,
 }
 
@@ -60,6 +61,7 @@ impl WorkspaceState {
             groups: HashMap::new(),
             workspaces: HashMap::new(),
             indices: HashMap::new(),
+            pending_activation: HashMap::new(),
             display_handle: display_handle.clone(),
         }
     }
@@ -92,33 +94,100 @@ impl WorkspaceState {
 
         let mut handles = Vec::with_capacity(count);
         for index in 0..count {
-            let Ok(workspace) = client.create_resource::<ExtWorkspaceHandleV1, _, D>(
-                &self.display_handle,
-                manager.version(),
-                WorkspaceHandleData { index },
-            ) else {
-                continue;
-            };
-
-            manager.workspace(&workspace);
-            group.workspace_enter(&workspace);
-            workspace.name((index + 1).to_string());
-            workspace.coordinates((index as u32).to_ne_bytes().to_vec());
-            workspace.state(if index == active {
-                WorkspaceStateFlags::Active
-            } else {
-                WorkspaceStateFlags::empty()
-            });
-            workspace.capabilities(WorkspaceCapabilities::Activate);
-
-            self.indices.insert(workspace.clone(), index);
-            handles.push(workspace);
+            if let Some(workspace) =
+                self.announce_workspace::<D>(client, &manager, &group, index, active)
+            {
+                handles.push(workspace);
+            }
         }
 
         manager.done();
         self.groups.insert(manager.clone(), group);
         self.workspaces.insert(manager.clone(), handles);
         self.managers.push(manager);
+    }
+
+    fn announce_workspace<D>(
+        &mut self,
+        client: &Client,
+        manager: &ExtWorkspaceManagerV1,
+        group: &ExtWorkspaceGroupHandleV1,
+        index: usize,
+        active: usize,
+    ) -> Option<ExtWorkspaceHandleV1>
+    where
+        D: Dispatch<ExtWorkspaceHandleV1, WorkspaceHandleData> + 'static,
+    {
+        let workspace = client
+            .create_resource::<ExtWorkspaceHandleV1, _, D>(
+                &self.display_handle,
+                manager.version(),
+                WorkspaceHandleData { index },
+            )
+            .ok()?;
+        manager.workspace(&workspace);
+        group.workspace_enter(&workspace);
+        workspace.name((index + 1).to_string());
+        workspace.coordinates((index as u32).to_ne_bytes().to_vec());
+        workspace.state(if index == active {
+            WorkspaceStateFlags::Active
+        } else {
+            WorkspaceStateFlags::empty()
+        });
+        workspace.capabilities(WorkspaceCapabilities::Activate);
+        self.indices.insert(workspace.clone(), index);
+        Some(workspace)
+    }
+
+    pub fn notify_count<D>(&mut self, count: usize, active: usize)
+    where
+        D: Dispatch<ExtWorkspaceHandleV1, WorkspaceHandleData> + 'static,
+    {
+        self.managers.retain(|manager| manager.is_alive());
+        let managers = self.managers.clone();
+        for manager in managers {
+            let Some(group) = self.groups.get(&manager).cloned() else {
+                continue;
+            };
+            let mut handles = self.workspaces.remove(&manager).unwrap_or_default();
+            if handles.len() == count {
+                self.workspaces.insert(manager, handles);
+                continue;
+            }
+            while handles.len() > count {
+                if let Some(workspace) = handles.pop() {
+                    group.workspace_leave(&workspace);
+                    workspace.removed();
+                    self.indices.remove(&workspace);
+                }
+            }
+            if let Some(client) = manager.client() {
+                for index in handles.len()..count {
+                    if let Some(workspace) =
+                        self.announce_workspace::<D>(&client, &manager, &group, index, active)
+                    {
+                        handles.push(workspace);
+                    }
+                }
+            }
+            manager.done();
+            self.workspaces.insert(manager, handles);
+        }
+    }
+
+    fn request_activation(&mut self, workspace: &ExtWorkspaceHandleV1, index: usize) {
+        let owner = self
+            .workspaces
+            .iter()
+            .find(|(_, handles)| handles.contains(workspace))
+            .map(|(manager, _)| manager.clone());
+        if let Some(manager) = owner {
+            self.pending_activation.insert(manager, index);
+        }
+    }
+
+    fn take_pending_activation(&mut self, manager: &ExtWorkspaceManagerV1) -> Option<usize> {
+        self.pending_activation.remove(manager)
     }
 
     pub fn notify_active(&mut self, active: usize) {
@@ -142,6 +211,7 @@ impl WorkspaceState {
 
     fn remove_manager(&mut self, manager: &ExtWorkspaceManagerV1) {
         self.managers.retain(|instance| instance != manager);
+        self.pending_activation.remove(manager);
         self.groups.remove(manager);
         if let Some(workspaces) = self.workspaces.remove(manager) {
             for workspace in workspaces {
@@ -207,6 +277,10 @@ where
             .workspace_state()
             .bind_manager::<D>(client, manager, active, count);
     }
+
+    fn can_view(&self, client: &Client) -> bool {
+        crate::compositor::state::client_is_unsandboxed(client)
+    }
 }
 
 impl<D> Dispatch2<ExtWorkspaceManagerV1, D> for WorkspaceManagerData
@@ -223,7 +297,11 @@ where
         _data_init: &mut DataInit<'_, D>,
     ) {
         match request {
-            ext_workspace_manager_v1::Request::Commit => {}
+            ext_workspace_manager_v1::Request::Commit => {
+                if let Some(index) = state.workspace_state().take_pending_activation(manager) {
+                    state.activate_workspace(index);
+                }
+            }
             ext_workspace_manager_v1::Request::Stop => {
                 manager.finished();
                 state.workspace_state().remove_manager(manager);
@@ -279,7 +357,7 @@ where
     ) {
         match request {
             ext_workspace_handle_v1::Request::Activate => {
-                state.activate_workspace(self.index);
+                state.workspace_state().request_activation(workspace, self.index);
             }
             ext_workspace_handle_v1::Request::Destroy => {
                 state.workspace_state().remove_workspace(workspace);

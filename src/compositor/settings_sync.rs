@@ -1,5 +1,3 @@
-use std::env;
-
 use smithay::{
     backend::session::Session,
     desktop::layer_map_for_output,
@@ -16,24 +14,44 @@ use crate::{
 };
 
 fn apply_pointer_settings(device: &mut LibinputDevice, settings: PointerSettings) {
+    let name = device.name().to_string();
+    let report = |what: &str, result: Result<(), smithay::reexports::input::DeviceConfigError>| {
+        if let Err(error) = result {
+            tracing::debug!(device = %name, setting = what, ?error, "input device rejected setting");
+        }
+    };
     if device.config_tap_finger_count() > 0 {
-        let _ = device.config_tap_set_enabled(settings.tap_to_click);
+        report("tap-to-click", device.config_tap_set_enabled(settings.tap_to_click));
     }
     if device.config_scroll_has_natural_scroll() {
-        let _ = device.config_scroll_set_natural_scroll_enabled(settings.natural_scroll);
+        report(
+            "natural-scroll",
+            device.config_scroll_set_natural_scroll_enabled(settings.natural_scroll),
+        );
     }
     if device.config_accel_is_available() {
         let profile = match settings.accel_profile {
             PointerAccelProfile::Adaptive => AccelProfile::Adaptive,
             PointerAccelProfile::Flat => AccelProfile::Flat,
         };
-        let _ = device.config_accel_set_profile(profile);
-        let _ = device.config_accel_set_speed(settings.speed);
+        report("pointer-accel-profile", device.config_accel_set_profile(profile));
+        report("pointer-speed", device.config_accel_set_speed(settings.speed));
     }
-    let _ = device.config_left_handed_set(settings.left_handed);
+    if device.config_left_handed_is_available() {
+        report("left-handed-pointer", device.config_left_handed_set(settings.left_handed));
+    }
 }
 
 impl Lucompositor {
+    pub(crate) fn apply_settings_changes(&mut self) {
+        self.reconcile_workspace_count();
+        self.sync_keyboard_settings();
+        self.sync_pointer_settings();
+        self.sync_appearance();
+        self.sync_output_scale();
+        self.sync_decoration_mode();
+    }
+
     pub(crate) fn sync_keyboard_settings(&mut self) {
         let desired = self.settings.keyboard();
         if desired == self.applied_keyboard {
@@ -119,11 +137,11 @@ impl Lucompositor {
         self.applied_pointer = desired;
     }
 
-    pub(crate) fn apply_appearance_environment(appearance: &AppearanceSettings) {
-        unsafe {
-            env::set_var("XCURSOR_THEME", &appearance.cursor_theme);
-            env::set_var("XCURSOR_SIZE", appearance.cursor_size.to_string());
-        }
+    pub(crate) fn apply_appearance_environment(&mut self, appearance: &AppearanceSettings) {
+        self.child_environment
+            .set("XCURSOR_THEME", appearance.cursor_theme.clone());
+        self.child_environment
+            .set("XCURSOR_SIZE", appearance.cursor_size.to_string());
     }
 
     pub(crate) fn sync_appearance(&mut self) {
@@ -134,7 +152,7 @@ impl Lucompositor {
 
         self.cursor_manager
             .reload(&desired.cursor_theme, desired.cursor_size);
-        Self::apply_appearance_environment(&desired);
+        self.apply_appearance_environment(&desired);
         if let Some(xwm) = self.xwm.as_mut() {
             apply_xsettings(xwm, &desired);
         }

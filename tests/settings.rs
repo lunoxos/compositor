@@ -1,8 +1,9 @@
 use super::{
     CUSTOM_KEYBINDING_PATH, CUSTOM_KEYBINDING_SCHEMA_ID, CompositorSettings,
     FractionalScalingMode, GLIB_TEST_LOCK, KEYBINDINGS_SCHEMA_ID, OutputModeSettings,
-    PointerAccelProfile, SCHEMA_ID, find_compiled_schema, is_valid_custom_id, parse_hex_color,
-    resolve_effective_scale, validate_output_scale,
+    PointerAccelProfile, SCHEMA_ID, TitlePosition, TitleSource, find_compiled_schema, find_schema,
+    is_valid_custom_id, parse_hex_color, resolve_effective_scale, resolve_titlebar_font,
+    validate_output_scale,
 };
 use crate::core::keybindings::{Action, Binding};
 use gio::{
@@ -10,6 +11,7 @@ use gio::{
     prelude::{SettingsExt, SettingsExtManual},
 };
 use smithay::input::keyboard::Keysym;
+use std::rc::Rc;
 
 struct TestSettings {
     inner: CompositorSettings,
@@ -64,7 +66,7 @@ fn pressed(settings: &CompositorSettings, key: Keysym, logo: bool, alt: bool) ->
 }
 
 #[test]
-fn default_keybindings_cover_every_action_but_fullscreen() {
+fn every_shortcut_except_fullscreen_works_out_of_the_box() {
     let (settings, _) = memory_settings();
 
     let bound = |action| {
@@ -81,7 +83,7 @@ fn default_keybindings_cover_every_action_but_fullscreen() {
 }
 
 #[test]
-fn close_window_has_two_default_shortcuts() {
+fn super_q_and_alt_f4_both_close_the_window() {
     let (settings, _) = memory_settings();
 
     let close = Some(Binding::Action(Action::CloseWindow));
@@ -119,7 +121,7 @@ fn a_bad_shortcut_does_not_break_the_others() {
 }
 
 #[test]
-fn custom_keybindings_are_read_from_their_own_settings_path() {
+fn custom_shortcuts_launch_their_command_and_follow_edits_live() {
     let (mut settings, backend) = memory_settings();
     let custom = Settings::new_full(
         &test_schema(CUSTOM_KEYBINDING_SCHEMA_ID),
@@ -162,7 +164,7 @@ fn a_custom_keybinding_with_an_unsafe_id_is_ignored_instead_of_crashing() {
 }
 
 #[test]
-fn window_placement_defaults_to_center_and_follows_the_setting() {
+fn new_windows_open_centered_unless_the_user_picks_another_placement() {
     use crate::core::placement::PlacementPolicy;
     let (settings, _) = memory_settings();
     assert_eq!(settings.window_placement(), PlacementPolicy::Center);
@@ -172,7 +174,7 @@ fn window_placement_defaults_to_center_and_follows_the_setting() {
 }
 
 #[test]
-fn attach_modal_dialogs_defaults_to_true_and_follows_the_setting() {
+fn dialogs_stay_attached_to_their_parent_unless_turned_off() {
     let (settings, _) = memory_settings();
     assert!(settings.attach_modal_dialogs());
 
@@ -184,7 +186,7 @@ fn attach_modal_dialogs_defaults_to_true_and_follows_the_setting() {
 }
 
 #[test]
-fn vt_switching_and_keyboard_settings_follow_schema_values() {
+fn keyboard_layout_repeat_and_ctrl_alt_f_keys_follow_the_settings() {
     let (settings, _) = memory_settings();
     assert!(settings.allow_vt_switching());
     let defaults = settings.keyboard();
@@ -217,7 +219,7 @@ fn vt_switching_and_keyboard_settings_follow_schema_values() {
 }
 
 #[test]
-fn workspace_count_defaults_to_one_and_follows_the_setting() {
+fn workspace_count_starts_at_one_and_collapses_to_one_when_disabled() {
     let (settings, _) = memory_settings();
     assert!(settings.workspaces_enabled());
     assert_eq!(settings.workspace_count(), 1);
@@ -234,9 +236,9 @@ fn workspace_count_defaults_to_one_and_follows_the_setting() {
 }
 
 #[test]
-fn edge_snapping_and_pointer_settings_follow_schema_values() {
-    let (settings, _) = memory_settings();
-    assert!(settings.edge_snapping());
+fn touchpad_and_edge_snapping_settings_apply_after_a_change() {
+    let (mut settings, _) = memory_settings();
+    assert!(settings.drag().edge_snapping);
     let defaults = settings.pointer();
     assert!(defaults.tap_to_click);
     assert!(!defaults.natural_scroll);
@@ -257,7 +259,8 @@ fn edge_snapping_and_pointer_settings_follow_schema_values() {
         .set_boolean("left-handed-pointer", true)
         .unwrap();
 
-    assert!(!settings.edge_snapping());
+    settings.poll();
+    assert!(!settings.drag().edge_snapping);
     let updated = settings.pointer();
     assert!(!updated.tap_to_click);
     assert!(updated.natural_scroll);
@@ -268,7 +271,7 @@ fn edge_snapping_and_pointer_settings_follow_schema_values() {
 
 
 #[test]
-fn parses_fallback_color_as_normalized_rgb() {
+fn background_color_hex_codes_become_the_exact_rgb_values() {
     assert_eq!(
         parse_hex_color("#102AFF").unwrap(),
         [16.0 / 255.0, 42.0 / 255.0, 1.0, 1.0]
@@ -276,14 +279,14 @@ fn parses_fallback_color_as_normalized_rgb() {
 }
 
 #[test]
-fn rejects_invalid_fallback_colors() {
+fn background_color_typos_are_rejected_instead_of_rendering_garbage() {
     assert!(parse_hex_color("102AFF").is_err());
     assert!(parse_hex_color("#12GGFF").is_err());
     assert!(parse_hex_color("#11223344").is_err());
 }
 
 #[test]
-fn output_mode_settings_match_only_configured_fields() {
+fn a_requested_resolution_matches_any_refresh_rate_when_none_is_set() {
     let requested = OutputModeSettings {
         width: 1920,
         height: 1080,
@@ -301,7 +304,7 @@ fn output_mode_settings_match_only_configured_fields() {
 }
 
 #[test]
-fn validates_output_scale_range() {
+fn display_scale_outside_75_to_200_percent_is_refused() {
     assert_eq!(validate_output_scale(0.75).unwrap(), 0.75);
     assert_eq!(validate_output_scale(1.0).unwrap(), 1.0);
     assert_eq!(validate_output_scale(1.25).unwrap(), 1.25);
@@ -314,7 +317,7 @@ fn validates_output_scale_range() {
 }
 
 #[test]
-fn disabling_fractional_scaling_on_fractional_or_75_percent_falls_back_safely_to_default() {
+fn turning_off_fractional_scaling_rounds_to_a_safe_whole_scale() {
     assert_eq!(resolve_effective_scale(true, 0.75), 0.75);
     assert_eq!(resolve_effective_scale(false, 0.75), 1.0);
     assert_eq!(resolve_effective_scale(false, 1.25), 1.0);
@@ -355,4 +358,128 @@ fn disabling_fractional_scaling_on_fractional_or_75_percent_falls_back_safely_to
         .set_string("fractional-scaling-mode", "scale-down")
         .unwrap();
     assert_eq!(settings.output_scale_settings().non_fractional_scale(), 2);
+}
+
+#[test]
+fn disable_server_side_decorations_is_off_by_default_and_applies_after_a_change() {
+    let (mut settings, _) = memory_settings();
+    assert!(!settings.disable_server_side_decorations());
+
+    settings
+        .settings
+        .set_boolean("disable-server-side-decorations", true)
+        .unwrap();
+    settings.poll();
+    assert!(settings.disable_server_side_decorations());
+}
+
+#[test]
+fn settings_are_not_reloaded_when_nothing_changed() {
+    let (mut settings, _) = memory_settings();
+    settings.poll();
+    assert!(!settings.poll());
+
+    settings.settings.set_uint("drag-threshold", 10).unwrap();
+    assert!(settings.poll());
+    assert!(!settings.poll());
+}
+
+#[test]
+fn unrelated_setting_changes_do_not_force_titlebars_to_be_redrawn() {
+    let (mut settings, _) = memory_settings();
+    let before = settings.titlebar();
+    settings.settings.set_uint("workspace-count", 4).unwrap();
+    settings.poll();
+    assert!(Rc::ptr_eq(&before, &settings.titlebar()));
+}
+
+#[test]
+fn titlebar_title_position_source_and_font_apply_after_a_change() {
+    let (mut settings, _) = memory_settings();
+    let defaults = settings.titlebar();
+    assert_eq!(defaults.title_position, TitlePosition::Center);
+    assert_eq!(defaults.title_source, TitleSource::Title);
+
+    settings
+        .settings
+        .set_string("titlebar-title-position", "left")
+        .unwrap();
+    settings
+        .settings
+        .set_string("titlebar-title-source", "both")
+        .unwrap();
+    settings.settings.set_string("titlebar-font", "Cantarell Bold 11").unwrap();
+    settings.poll();
+
+    let updated = settings.titlebar();
+    assert!(!Rc::ptr_eq(&defaults, &updated));
+    assert_eq!(updated.title_position, TitlePosition::Left);
+    assert_eq!(updated.title_source, TitleSource::Both);
+    assert_eq!(updated.font, "Cantarell Bold 11");
+}
+
+#[test]
+fn titlebar_font_falls_back_to_the_gnome_font_then_to_sans() {
+    assert_eq!(resolve_titlebar_font("Inter 12", Some("Cantarell 11")), "Inter 12");
+    assert_eq!(resolve_titlebar_font("", Some("Cantarell 11")), "Cantarell 11");
+    assert_eq!(resolve_titlebar_font("   ", Some("  ")), "Sans 10");
+    assert_eq!(resolve_titlebar_font("", None), "Sans 10");
+}
+
+#[test]
+fn drag_threshold_and_unmaximize_on_drag_apply_after_a_change() {
+    let (mut settings, _) = memory_settings();
+    assert_eq!(settings.drag().threshold, 38.0);
+    assert!(settings.drag().unmaximize_on_drag);
+
+    settings.settings.set_uint("drag-threshold", 0).unwrap();
+    settings
+        .settings
+        .set_boolean("unmaximize-on-drag", false)
+        .unwrap();
+    settings.poll();
+    assert_eq!(settings.drag().threshold, 0.0);
+    assert!(!settings.drag().unmaximize_on_drag);
+}
+
+#[test]
+fn a_typo_in_the_background_color_shows_black_instead_of_crashing() {
+    let (mut settings, _) = memory_settings();
+    settings.settings.set_string("fallback-color", "#zzzzzz").unwrap();
+    settings.poll();
+    assert_eq!(settings.fallback_color(), [0.0, 0.0, 0.0, 1.0]);
+
+    settings.settings.set_string("fallback-color", "#FF0000").unwrap();
+    settings.poll();
+    assert_eq!(settings.fallback_color(), [1.0, 0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn a_stale_system_wide_schema_never_shadows_the_one_built_with_the_compositor() {
+    let _guard = GLIB_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let built = test_schema(SCHEMA_ID);
+    let loaded = find_schema(SCHEMA_ID).unwrap();
+    let mut built_keys: Vec<String> = built.list_keys().iter().map(|key| key.to_string()).collect();
+    let mut loaded_keys: Vec<String> = loaded.list_keys().iter().map(|key| key.to_string()).collect();
+    built_keys.sort();
+    loaded_keys.sort();
+    assert_eq!(loaded_keys, built_keys);
+    assert!(loaded.has_key("disable-server-side-decorations"));
+    assert!(loaded.has_key("cursor-size"));
+}
+
+#[test]
+fn the_gnome_cursor_size_is_used_when_lunox_has_no_size_of_its_own() {
+    let (settings, _) = memory_settings();
+    let Some(gnome) = settings.interface_settings.as_ref() else {
+        return;
+    };
+    settings.settings.set_uint("cursor-size", 0).unwrap();
+    gnome.set_int("cursor-size", 48).unwrap();
+    assert_eq!(settings.appearance().cursor_size, 48);
+
+    settings.settings.set_uint("cursor-size", 32).unwrap();
+    assert_eq!(settings.appearance().cursor_size, 32);
 }

@@ -14,7 +14,7 @@ fn custom(id: &str, command: &str, shortcuts: &[&str]) -> CustomKeybinding {
 }
 
 #[test]
-fn parses_shortcuts_and_matches_modifier_state() {
+fn super_return_only_fires_when_exactly_super_is_held() {
     let shortcut = parse_shortcut("test-shortcut", "<Super>r").unwrap().unwrap();
 
     assert!(shortcut.matches(Keysym::R, true, false, false, false));
@@ -23,7 +23,7 @@ fn parses_shortcuts_and_matches_modifier_state() {
 }
 
 #[test]
-fn allows_disabling_a_shortcut_and_rejects_invalid_values() {
+fn disabled_shortcuts_are_unbound_and_typos_are_rejected() {
     assert!(parse_shortcut("test-shortcut", "").unwrap().is_none());
     assert!(parse_shortcut("test-shortcut", "<Meta>r").is_err());
     assert!(parse_shortcut("test-shortcut", "<Super>").is_err());
@@ -31,7 +31,7 @@ fn allows_disabling_a_shortcut_and_rejects_invalid_values() {
 }
 
 #[test]
-fn parses_multi_modifier_shortcuts_and_rejects_duplicates() {
+fn ctrl_alt_shift_combinations_parse_and_repeated_modifiers_are_rejected() {
     let shortcut = parse_shortcut("test-shortcut", "<Super><Shift>q")
         .unwrap()
         .unwrap();
@@ -77,7 +77,7 @@ fn an_empty_shortcut_leaves_the_action_unbound() {
 }
 
 #[test]
-fn the_first_owner_of_a_shortcut_keeps_it() {
+fn when_two_actions_claim_one_shortcut_the_first_keeps_it() {
     let table = Keybindings::build(
         &[
             (Action::Terminal, strings(&["<Super>r"])),
@@ -110,7 +110,7 @@ fn a_custom_keybinding_without_a_command_is_ignored() {
 }
 
 #[test]
-fn shift_tab_matches_iso_left_tab() {
+fn shift_tab_works_even_though_the_keyboard_reports_iso_left_tab() {
     let table = Keybindings::build(
         &[(Action::SwitchWindowsBackward, strings(&["<Alt><Shift>Tab"]))],
         &[],
@@ -123,7 +123,7 @@ fn shift_tab_matches_iso_left_tab() {
 }
 
 #[test]
-fn tiling_and_workspace_shortcuts_parse_cleanly() {
+fn default_tiling_and_workspace_shortcuts_are_all_valid() {
     let table = Keybindings::build(
         &[
             (Action::TileLeft, strings(&["<Super>Left"])),

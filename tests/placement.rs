@@ -15,12 +15,12 @@ fn place_at(policy: PlacementPolicy, window: Size<i32, Logical>) -> Point<i32, L
 }
 
 #[test]
-fn center_uses_the_area_below_the_panel() {
+fn centered_windows_are_centered_in_the_space_below_the_panel() {
     assert_eq!(place_at(PlacementPolicy::Center, size(400, 300)), at(300, 174));
 }
 
 #[test]
-fn corners_touch_the_matching_corner_of_the_usable_area() {
+fn corner_placement_touches_the_corner_without_covering_the_panel() {
     let window = size(400, 300);
     assert_eq!(place_at(PlacementPolicy::TopLeft, window), at(0, 48));
     assert_eq!(place_at(PlacementPolicy::TopRight, window), at(600, 48));
@@ -29,7 +29,7 @@ fn corners_touch_the_matching_corner_of_the_usable_area() {
 }
 
 #[test]
-fn pointer_centers_on_the_pointer_and_stays_on_screen() {
+fn under_pointer_placement_never_pushes_the_window_off_screen() {
     let window = size(400, 300);
     assert_eq!(place_at(PlacementPolicy::Pointer, window), at(300, 150));
     assert_eq!(
@@ -43,7 +43,7 @@ fn pointer_centers_on_the_pointer_and_stays_on_screen() {
 }
 
 #[test]
-fn cascade_steps_then_wraps_before_leaving_the_area() {
+fn cascaded_windows_step_down_then_start_over_before_leaving_the_screen() {
     let window = size(400, 300);
     let at_index = |index| place(PlacementPolicy::Cascade, window, area(), at(0, 0), index);
     assert_eq!(at_index(0), at(0, 48));
@@ -77,7 +77,7 @@ fn a_dialog_is_kept_inside_the_area_when_the_parent_is_near_an_edge() {
 }
 
 #[test]
-fn policy_names_match_the_schema_choices() {
+fn every_placement_choice_in_settings_is_recognized() {
     assert_eq!(PlacementPolicy::from_name("top-left"), Some(PlacementPolicy::TopLeft));
     assert_eq!(PlacementPolicy::from_name("pointer"), Some(PlacementPolicy::Pointer));
     assert_eq!(PlacementPolicy::from_name("nonsense"), None);

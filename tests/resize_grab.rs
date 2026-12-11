@@ -4,7 +4,7 @@ use super::{
 use smithay::utils::{Point, Rectangle, Size};
 
 #[test]
-fn resizes_and_clamps_within_min_and_max_bounds() {
+fn dragging_a_corner_never_shrinks_or_grows_a_window_past_its_own_limits() {
     let size = compute_resized_size(
         Size::from((400, 300)),
         Point::from((-350.0, 500.0)),
@@ -16,7 +16,7 @@ fn resizes_and_clamps_within_min_and_max_bounds() {
 }
 
 #[test]
-fn adjusts_location_only_when_top_or_left_edges_resize() {
+fn dragging_the_top_or_left_edge_moves_the_window_while_the_opposite_edge_stays_put() {
     let initial_rect = Rectangle::new((100, 200).into(), (400, 300).into());
     assert_eq!(
         compute_resized_location(ResizeEdge::TOP_LEFT, initial_rect, (350, 250).into()),
@@ -29,7 +29,7 @@ fn adjusts_location_only_when_top_or_left_edges_resize() {
 }
 
 #[test]
-fn resize_surface_state_resets_after_waiting_for_last_commit() {
+fn window_stops_being_anchored_after_the_app_commits_its_final_resized_frame() {
     let initial_rect = Rectangle::new((10, 20).into(), (300, 200).into());
     let mut state = ResizeSurfaceState::WaitingForLastCommit {
         edges: ResizeEdge::LEFT,

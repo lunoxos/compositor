@@ -5,8 +5,8 @@ edition = "2024"
 autotests = false
 
 [[test]]
-name = "xwayland"
-path = "tests/xwayland.rs"
+name = "live_session"
+path = "tests/live_session.rs"
 
 [dependencies]
 tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
@@ -18,6 +18,7 @@ pango = "0.22"
 pangocairo = "0.22"
 smithay-drm-extras = { git = "https://github.com/Smithay/smithay", rev = "57e69728632a5bff49a1f278d5fc1559e847e57e", default-features = false }
 wayland-protocols = { version = "0.32", features = ["server", "staging", "unstable"] }
+xcursor = "0.3.3"
 
 [dependencies.smithay]
 git = "https://github.com/Smithay/smithay"
@@ -37,3 +38,7 @@ features = [
     "desktop",
     "xwayland",
 ]
+
+[dev-dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }

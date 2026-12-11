@@ -20,6 +20,7 @@ use crate::{
             },
             geometry::window_center,
             grabs::resize_grab::ResizeEdge,
+            kind::managed_surface,
         },
     },
     frames::decoration::titlebar_layout,
@@ -52,20 +53,12 @@ impl Lucompositor {
     pub(crate) fn window_for_surface(&self, wl_surface: &WlSurface) -> Option<Window> {
         self.space
             .elements()
-            .find(|window| Self::surface_for_window(window).as_ref() == Some(wl_surface))
+            .find(|window| managed_surface(window).as_ref() == Some(wl_surface))
             .cloned()
     }
 
-    pub(crate) fn surface_for_window(window: &Window) -> Option<WlSurface> {
-        if let Some(toplevel) = window.toplevel() {
-            Some(toplevel.wl_surface().clone())
-        } else {
-            window.x11_surface()?.wl_surface()
-        }
-    }
-
     pub(crate) fn parent_window(&self, window: &Window) -> Option<Window> {
-        let parent = window.toplevel()?.parent()?;
+        let parent = self.window_parent_surface(window)?;
         let parent_window = self.window_for_surface(&parent)?;
         if parent_window == *window {
             return None;
@@ -93,17 +86,15 @@ impl Lucompositor {
         queue.push_back(root.clone());
 
         while let Some(parent) = queue.pop_front() {
-            let Some(parent_surface) = parent.toplevel().map(|t| t.wl_surface().clone()) else {
+            let Some(parent_surface) = managed_surface(&parent) else {
                 continue;
             };
             for candidate in self.space.elements() {
                 if visited.contains(candidate) {
                     continue;
                 }
-                let is_child = candidate
-                    .toplevel()
-                    .and_then(|toplevel| toplevel.parent())
-                    .is_some_and(|surface| surface == parent_surface);
+                let is_child =
+                    self.window_parent_surface(candidate).as_ref() == Some(&parent_surface);
                 if is_child {
                     visited.push(candidate.clone());
                     result.push(candidate.clone());
@@ -116,15 +107,21 @@ impl Lucompositor {
     }
 
     pub(crate) fn raise_with_attached(&mut self, window: &Window) {
-        if !self.settings.attach_modal_dialogs() {
-            self.space.raise_element(window, true);
-            return;
-        }
-        let root = self.root_parent_window(window);
-        let descendants = self.attached_descendants(&root);
-        self.space.raise_element(&root, true);
-        for child in descendants {
-            self.space.raise_element(&child, true);
+        let stack = if self.settings.attach_modal_dialogs() {
+            let root = self.root_parent_window(window);
+            let mut stack = vec![root.clone()];
+            stack.extend(self.attached_descendants(&root));
+            stack
+        } else {
+            vec![window.clone()]
+        };
+        for member in &stack {
+            self.space.raise_element(member, true);
+            if let (Some(xwm), Some(x11)) = (self.xwm.as_mut(), member.x11_surface())
+                && let Err(error) = xwm.raise_window(x11)
+            {
+                tracing::debug!(?error, "failed to raise X11 window");
+            }
         }
     }
 
@@ -192,10 +189,10 @@ impl Lucompositor {
             .elements()
             .rev()
             .find(|window| {
-                let Some(toplevel) = window.toplevel() else {
+                let Some(surface) = managed_surface(window) else {
                     return false;
                 };
-                if self.fullscreen_windows.contains_key(toplevel.wl_surface())
+                if self.fullscreen_windows.contains_key(&surface)
                     || !uses_server_side_decorations(window)
                 {
                     return false;
@@ -215,11 +212,10 @@ impl Lucompositor {
         pos: Point<f64, Logical>,
     ) -> Option<(Window, ResizeEdge)> {
         self.space.elements().rev().find_map(|window| {
-            let toplevel = window.toplevel()?;
-            let surface = toplevel.wl_surface();
-            if self.fullscreen_windows.contains_key(surface)
-                || self.maximized_windows.contains_key(surface)
-                || self.tiled_windows.contains_key(surface)
+            let surface = managed_surface(window)?;
+            if self.fullscreen_windows.contains_key(&surface)
+                || self.maximized_windows.contains_key(&surface)
+                || self.tiled_windows.contains_key(&surface)
                 || !uses_server_side_decorations(window)
             {
                 return None;
@@ -235,8 +231,8 @@ impl Lucompositor {
     ) -> Option<(Window, TitlebarButton)> {
         let settings = self.settings.titlebar();
         self.space.elements().rev().find_map(|window| {
-            let toplevel = window.toplevel()?;
-            if self.fullscreen_windows.contains_key(toplevel.wl_surface())
+            let surface = managed_surface(window)?;
+            if self.fullscreen_windows.contains_key(&surface)
                 || !uses_server_side_decorations(window)
             {
                 return None;
@@ -252,20 +248,13 @@ impl Lucompositor {
     }
 
     pub(crate) fn activate_titlebar_button(&mut self, window: &Window, button: TitlebarButton) {
-        let Some(toplevel) = window.toplevel() else {
+        let Some(surface) = managed_surface(window) else {
             return;
         };
-        let surface = toplevel.wl_surface().clone();
         match button {
             TitlebarButton::Close => self.close_window(&surface),
             TitlebarButton::Minimize => self.minimize_window(&surface),
-            TitlebarButton::Maximize => {
-                if self.maximized_windows.contains_key(&surface) {
-                    self.restore_maximized_window(&toplevel, None);
-                } else {
-                    self.maximize_window(&toplevel);
-                }
-            }
+            TitlebarButton::Maximize => self.toggle_maximized(&surface),
         }
     }
 
@@ -354,9 +343,8 @@ impl Lucompositor {
         window: &Window,
         size: Size<i32, Logical>,
     ) -> Option<Point<i32, Logical>> {
-        let parent = window
-            .toplevel()
-            .and_then(|toplevel| toplevel.parent())
+        let parent = self
+            .window_parent_surface(window)
             .and_then(|parent| self.window_for_surface(&parent));
         let frame_size = window_frame_size(window, size);
         if let Some(parent) = parent {
@@ -412,14 +400,15 @@ impl Lucompositor {
     }
 
     pub(crate) fn close_window(&self, wl_surface: &WlSurface) {
-        if let Some(toplevel) = self.toplevel_for_surface(wl_surface) {
-            toplevel.send_close();
+        let Some(window) = self.window_for_any_surface(wl_surface) else {
             return;
-        }
-        if let Some(window) = self.window_for_surface(wl_surface)
-            && let Some(surface) = window.x11_surface()
+        };
+        if let Some(toplevel) = window.toplevel() {
+            toplevel.send_close();
+        } else if let Some(x11) = window.x11_surface()
+            && let Err(error) = x11.close()
         {
-            let _ = surface.close();
+            tracing::warn!(?error, "failed to close X11 window");
         }
     }
 
@@ -428,7 +417,7 @@ impl Lucompositor {
         let parent_surface = if was_active_window && self.settings.attach_modal_dialogs() {
             self.window_for_surface(wl_surface)
                 .and_then(|window| self.parent_window(&window))
-                .and_then(|parent| parent.toplevel().map(|t| t.wl_surface().clone()))
+                .and_then(|parent| managed_surface(&parent))
         } else {
             None
         };
@@ -463,8 +452,8 @@ impl Lucompositor {
         let focused = self
             .space
             .elements()
-            .last()
-            .and_then(Self::surface_for_window);
+            .rev()
+            .find_map(managed_surface);
         if let Some(surface) = focused.as_ref() {
             self.focus_window(surface);
         } else {
@@ -487,7 +476,7 @@ impl Lucompositor {
         let target_surface = if self.settings.attach_modal_dialogs() {
             self.window_for_surface(wl_surface)
                 .and_then(|window| self.attached_descendants(&window).pop())
-                .and_then(|child| child.toplevel().map(|t| t.wl_surface().clone()))
+                .and_then(|child| managed_surface(&child))
                 .unwrap_or_else(|| wl_surface.clone())
         } else {
             wl_surface.clone()
@@ -495,7 +484,7 @@ impl Lucompositor {
 
         let windows: Vec<_> = self.space.elements().cloned().collect();
         for window in windows {
-            let Some(surface) = Self::surface_for_window(&window) else {
+            let Some(surface) = managed_surface(&window) else {
                 continue;
             };
             let activated = surface == target_surface;
@@ -521,7 +510,7 @@ impl Lucompositor {
         } else {
             window
         };
-        let Some(target_surface) = Self::surface_for_window(&target) else {
+        let Some(target_surface) = managed_surface(&target) else {
             return;
         };
         self.record_window_mru(&target_surface);
@@ -538,7 +527,7 @@ impl Lucompositor {
         let surfaces: Vec<_> = self
             .space
             .elements()
-            .filter_map(|window| window.toplevel().map(|toplevel| toplevel.wl_surface().clone()))
+            .filter_map(managed_surface)
             .collect();
         for surface in surfaces {
             let activated = Some(&surface) == active;

@@ -24,7 +24,7 @@ use smithay::{
     output::{Mode as WlMode, Output, PhysicalProperties},
     reexports::{
         calloop::{
-            EventLoop,
+            EventLoop, LoopHandle,
             timer::{TimeoutAction, Timer},
         },
         drm::control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
@@ -52,7 +52,10 @@ struct TtyOutput {
     output_global: Option<GlobalId>,
     drm_output: TtyDrmOutput,
     frame_in_flight: bool,
+    repaint_generation: u64,
 }
+
+const OUTPUT_GLOBAL_GRACE: Duration = Duration::from_secs(5);
 
 struct TtyRuntime {
     _session: LibSeatSession,
@@ -61,7 +64,6 @@ struct TtyRuntime {
     output_manager: TtyOutputManager,
     outputs: Vec<TtyOutput>,
     renderer: GlesRenderer,
-    fallback_color: [f32; 4],
     session_active: bool,
 }
 
@@ -184,6 +186,7 @@ impl TtyRuntime {
             output_global: Some(output_global),
             drm_output,
             frame_in_flight: false,
+            repaint_generation: 0,
         });
         Ok(())
     }
@@ -199,7 +202,7 @@ impl TtyRuntime {
         let mut entry = self.outputs.remove(pos);
         tracing::info!(output = %entry.output.name(), "DRM output disconnected");
         if let Some(global) = entry.output_global.take() {
-            state.display_handle.remove_global::<Lucompositor>(global);
+            retire_global(state, global);
         }
         state.detach_output(&entry.output);
     }
@@ -267,7 +270,6 @@ pub fn init_tty(
         output_manager,
         outputs: Vec::new(),
         renderer,
-        fallback_color: state.settings.fallback_color(),
         session_active: true,
     }));
     runtime.borrow_mut().rescan_connectors(state);
@@ -278,28 +280,29 @@ pub fn init_tty(
     let drm_runtime = runtime.clone();
     event_loop
         .handle()
-        .insert_source(drm_notifier, move |event, _, _state| {
+        .insert_source(drm_notifier, move |event, _, state| {
             match event {
                 DrmEvent::VBlank(crtc) => {
-                    let mut runtime = drm_runtime.borrow_mut();
-                    if let Some(entry) = runtime
-                        .outputs
-                        .iter_mut()
-                        .find(|entry| entry.crtc == crtc || entry.drm_output.crtc() == crtc)
-                    {
-                        match entry.drm_output.frame_submitted() {
-                            Ok(_) => {
+                    let finished = {
+                        let mut runtime = drm_runtime.borrow_mut();
+                        runtime
+                            .outputs
+                            .iter_mut()
+                            .find(|entry| entry.crtc == crtc || entry.drm_output.crtc() == crtc)
+                            .map(|entry| {
                                 entry.frame_in_flight = false;
-                            }
-                            Err(error) => {
-                                entry.frame_in_flight = false;
-                                tracing::warn!(
-                                    ?error,
-                                    output = %entry.output.name(),
-                                    "failed to complete DRM frame"
-                                );
-                            }
-                        }
+                                if let Err(error) = entry.drm_output.frame_submitted() {
+                                    tracing::warn!(
+                                        ?error,
+                                        output = %entry.output.name(),
+                                        "failed to complete DRM frame"
+                                    );
+                                }
+                                entry.crtc
+                            })
+                    };
+                    if let Some(crtc) = finished {
+                        render_crtc(&drm_runtime, state, crtc, None);
                     }
                 }
                 DrmEvent::Error(error) => {
@@ -311,10 +314,17 @@ pub fn init_tty(
     let udev_runtime = runtime.clone();
     event_loop.handle().insert_source(udev, move |event, _, state| {
         match event {
-            UdevEvent::Changed { device_id } => {
-                let mut runtime = udev_runtime.borrow_mut();
-                if DrmNode::from_dev_id(device_id).ok() == Some(runtime.drm_node) {
-                    runtime.rescan_connectors(state);
+            UdevEvent::Changed { device_id } | UdevEvent::Added { device_id, .. } => {
+                let matches = {
+                    let mut runtime = udev_runtime.borrow_mut();
+                    let matches = DrmNode::from_dev_id(device_id).ok() == Some(runtime.drm_node);
+                    if matches {
+                        runtime.rescan_connectors(state);
+                    }
+                    matches
+                };
+                if matches {
+                    render_all(&udev_runtime, state);
                 }
             }
             UdevEvent::Removed { device_id } => {
@@ -326,7 +336,6 @@ pub fn init_tty(
                     }
                 }
             }
-            UdevEvent::Added { .. } => {}
         }
     })?;
 
@@ -373,12 +382,15 @@ pub fn init_tty(
                 };
                 match activation {
                     Ok(()) => {
-                        let mut runtime = session_runtime.borrow_mut();
-                        for entry in &mut runtime.outputs {
-                            entry.frame_in_flight = false;
+                        {
+                            let mut runtime = session_runtime.borrow_mut();
+                            for entry in &mut runtime.outputs {
+                                entry.frame_in_flight = false;
+                            }
+                            runtime.session_active = true;
+                            runtime.rescan_connectors(state);
                         }
-                        runtime.session_active = true;
-                        runtime.rescan_connectors(state);
+                        render_all(&session_runtime, state);
                         tracing::info!("TTY session activated");
                     }
                     Err(error) => tracing::error!(?error, "failed to reactivate DRM output"),
@@ -387,59 +399,99 @@ pub fn init_tty(
         },
     )?;
 
-    let initial_refresh = runtime
-        .borrow()
-        .outputs
-        .iter()
-        .map(|entry| output_frame_interval(&entry.output))
-        .min()
-        .unwrap_or(Duration::from_millis(16));
-    event_loop.handle().insert_source(
-        Timer::from_duration(initial_refresh),
-        move |_, _, state| {
-            let next_refresh = {
-                let mut runtime = runtime.borrow_mut();
-                if runtime.session_active {
-                    let fallback_color = runtime.fallback_color;
-                    let TtyRuntime {
-                        outputs, renderer, ..
-                    } = &mut *runtime;
-                    for entry in outputs.iter_mut() {
-                        if !entry.frame_in_flight {
-                            let (outcome, queued) = render_output_frame(
-                                state,
-                                renderer,
-                                &mut entry.drm_output,
-                                &entry.output,
-                                fallback_color,
-                            );
-                            entry.frame_in_flight = queued;
-                            post_repaint(outcome, || {
-                                send_frame_callbacks(
-                                    state,
-                                    &entry.output,
-                                    Some(Duration::from_secs(1)),
-                                );
-                            });
-                        }
-                    }
-                }
-                runtime
-                    .outputs
-                    .iter()
-                    .map(|entry| output_frame_interval(&entry.output))
-                    .min()
-                    .unwrap_or(Duration::from_millis(16))
-            };
-            if let Err(error) = state.display_handle.flush_clients() {
-                tracing::warn!(?error, "failed to flush Wayland clients");
-            }
-            TimeoutAction::ToDuration(next_refresh)
-        },
-    )?;
+    render_all(&runtime, state);
 
     tracing::info!("DRM output initialized; compositor owns the active TTY");
     Ok(())
+}
+
+fn retire_global(state: &Lucompositor, global: GlobalId) {
+    state.display_handle.disable_global::<Lucompositor>(global.clone());
+    let display_handle = state.display_handle.clone();
+    let mut global = Some(global);
+    let removal = state.handle.insert_source(
+        Timer::from_duration(OUTPUT_GLOBAL_GRACE),
+        move |_, _, _| {
+            if let Some(global) = global.take() {
+                display_handle.remove_global::<Lucompositor>(global);
+            }
+            TimeoutAction::Drop
+        },
+    );
+    if let Err(error) = removal {
+        tracing::warn!(error = %error.error, "failed to schedule output global removal");
+    }
+}
+
+fn render_all(runtime: &Rc<RefCell<TtyRuntime>>, state: &mut Lucompositor) {
+    let crtcs: Vec<_> = runtime.borrow().outputs.iter().map(|entry| entry.crtc).collect();
+    for crtc in crtcs {
+        render_crtc(runtime, state, crtc, None);
+    }
+}
+
+fn schedule_render(
+    handle: &LoopHandle<'static, Lucompositor>,
+    runtime: &Rc<RefCell<TtyRuntime>>,
+    crtc: crtc::Handle,
+    delay: Duration,
+    generation: u64,
+) {
+    let runtime = runtime.clone();
+    let scheduled = handle.insert_source(Timer::from_duration(delay), move |_, _, state| {
+        render_crtc(&runtime, state, crtc, Some(generation));
+        TimeoutAction::Drop
+    });
+    if let Err(error) = scheduled {
+        tracing::warn!(error = %error.error, "failed to schedule output repaint");
+    }
+}
+
+fn render_crtc(
+    runtime_cell: &Rc<RefCell<TtyRuntime>>,
+    state: &mut Lucompositor,
+    crtc: crtc::Handle,
+    timer_generation: Option<u64>,
+) {
+    let retry = {
+        let mut runtime = runtime_cell.borrow_mut();
+        if !runtime.session_active {
+            return;
+        }
+        let fallback_color = state.settings.fallback_color();
+        let TtyRuntime {
+            outputs, renderer, ..
+        } = &mut *runtime;
+        let Some(entry) = outputs.iter_mut().find(|entry| entry.crtc == crtc) else {
+            return;
+        };
+        if timer_generation.is_some_and(|generation| generation != entry.repaint_generation) {
+            return;
+        }
+        if entry.frame_in_flight {
+            return;
+        }
+        let (outcome, queued) = render_output_frame(
+            state,
+            renderer,
+            &mut entry.drm_output,
+            &entry.output,
+            fallback_color,
+        );
+        entry.frame_in_flight = queued;
+        post_repaint(outcome, || {
+            send_frame_callbacks(state, &entry.output, Some(Duration::from_secs(1)));
+        });
+        entry.repaint_generation += 1;
+        (!queued).then(|| (output_frame_interval(&entry.output), entry.repaint_generation))
+    };
+    if let Some((delay, generation)) = retry {
+        let handle = state.handle.clone();
+        schedule_render(&handle, runtime_cell, crtc, delay, generation);
+    }
+    if let Err(error) = state.display_handle.flush_clients() {
+        tracing::warn!(?error, "failed to flush Wayland clients");
+    }
 }
 
 fn select_drm_mode(

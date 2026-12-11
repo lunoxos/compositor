@@ -57,7 +57,7 @@ impl CompositorHandler for Lucompositor {
             }
             self.place_new_window_if_ready(&root);
             if let Some(window) = self.window_for_surface(&root) {
-                let current_parent = window.toplevel().and_then(|toplevel| toplevel.parent());
+                let current_parent = self.window_parent_surface(&window);
                 let parent_changed = match self.window_parents.get(&root) {
                     Some(previous) => *previous != current_parent,
                     None => current_parent.is_some(),

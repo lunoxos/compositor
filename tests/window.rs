@@ -5,36 +5,15 @@
     };
     use crate::core::window::decoration::resize_edge_at;
     use crate::core::window::grabs::resize_grab::ResizeEdge;
-    use crate::compositor::Lucompositor;
+    use crate::compositor::{Lucompositor, test_support::virtual_output};
     use smithay::{
         backend::input::InputTime,
         input::pointer::MotionEvent,
-        output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
         utils::{Point, Rectangle, SERIAL_COUNTER},
     };
 
-    fn virtual_output(name: &str, width: i32, height: i32) -> Output {
-        let output = Output::new(
-            name.to_string(),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "Test".into(),
-                model: "Virtual".into(),
-                serial_number: "1".into(),
-            },
-        );
-        let mode = Mode {
-            size: (width, height).into(),
-            refresh: 60_000,
-        };
-        output.change_current_state(Some(mode), None, Some(Scale::Integer(1)), None);
-        output.set_preferred(mode);
-        output
-    }
-
     #[test]
-    fn decoration_frame_surrounds_content_and_reserves_the_titlebar() {
+    fn compositor_titlebar_sits_above_the_app_and_the_border_wraps_it() {
         let content = Rectangle::new((100, 200).into(), (800, 600).into());
         let frame = decoration_frame(content);
         assert_eq!(frame, Rectangle::new((98, 172).into(), (804, 630).into()));
@@ -50,13 +29,13 @@
     }
 
     #[test]
-    fn computes_window_center() {
+    fn window_center_is_the_middle_of_its_rectangle() {
         let center = window_center(Rectangle::new((100, 200).into(), (800, 600).into()));
         assert_eq!(center, Point::from((500.0, 500.0)));
     }
 
     #[test]
-    fn restores_maximized_window_proportionally_under_pointer() {
+    fn dragging_a_maximized_window_down_keeps_the_grabbed_spot_under_the_pointer() {
         let restore_geometry = Rectangle::new((50, 80).into(), (600, 400).into());
         let location = maximized_drag_restore_location(
             Point::from((640.0, 20.0)),
@@ -68,7 +47,7 @@
     }
 
     #[test]
-    fn falls_back_to_saved_x_when_maximized_width_is_non_positive() {
+    fn dragging_a_maximized_window_on_a_zero_width_output_falls_back_to_its_old_position() {
         let restore_geometry = Rectangle::new((120, 80).into(), (600, 400).into());
         let location = maximized_drag_restore_location(
             Point::from((500.0, 40.0)),
@@ -80,7 +59,7 @@
     }
 
     #[test]
-    fn splits_odd_width_area_cleanly_for_left_and_right_tiling() {
+    fn side_by_side_tiling_leaves_no_gap_on_odd_width_screens() {
         let area = Rectangle::new((0, 48).into(), (1365, 720).into());
         let left = tile_geometry(area, TileSide::Left);
         let right = tile_geometry(area, TileSide::Right);
@@ -91,7 +70,7 @@
     }
 
     #[test]
-    fn tiles_secondary_monitor_respecting_origin_and_panel_zone() {
+    fn tiling_on_the_second_monitor_stays_on_that_monitor() {
         let area = Rectangle::new((1920, 0).into(), (2560, 1392).into());
         let left = tile_geometry(area, TileSide::Left);
         let right = tile_geometry(area, TileSide::Right);
@@ -103,7 +82,7 @@
     }
 
     #[test]
-    fn computes_horizontal_output_origins_and_relocation_clamping() {
+    fn windows_on_an_unplugged_monitor_are_moved_fully_onto_a_remaining_one() {
         assert_eq!(next_horizontal_output_origin(&[]), Point::from((0, 0)));
         let one = [Rectangle::new((0, 0).into(), (1920, 1080).into())];
         assert_eq!(next_horizontal_output_origin(&one), Point::from((1920, 0)));
@@ -134,7 +113,7 @@
     }
 
     #[test]
-    fn attaches_multiple_virtual_monitors_side_by_side_and_tracks_pointer_target() {
+    fn new_windows_open_on_the_monitor_under_the_pointer() {
         let (_event_loop, mut state, _guard) = Lucompositor::new_for_test();
         let edp = virtual_output("eDP-1", 1920, 1080);
         let dp = virtual_output("DP-1", 2560, 1440);
@@ -182,7 +161,7 @@
     }
 
     #[test]
-    fn hotplug_unplugging_repacks_outputs_and_rescues_pointer() {
+    fn unplugging_monitors_repacks_the_rest_and_never_loses_the_pointer() {
         let (_event_loop, mut state, _guard) = Lucompositor::new_for_test();
         let edp = virtual_output("eDP-1", 1920, 1080);
         let dp = virtual_output("DP-1", 2560, 1440);
@@ -247,7 +226,7 @@
     }
 
     #[test]
-    fn sync_output_scale_updates_every_connected_output() {
+    fn changing_display_scale_applies_to_every_monitor_at_once() {
         let (_event_loop, mut state, _guard) = Lucompositor::new_for_test();
         let edp = virtual_output("eDP-1", 1920, 1080);
         let dp = virtual_output("DP-1", 2560, 1440);
@@ -263,7 +242,7 @@
     }
 
     #[test]
-    fn resize_edges_are_found_around_the_decoration_frame() {
+    fn grabbing_any_border_or_corner_starts_the_matching_resize() {
         let content = Rectangle::new((100, 200).into(), (800, 600).into());
         let at = |x: f64, y: f64| resize_edge_at(content, Point::from((x, y)));
 
@@ -282,7 +261,7 @@
     }
 
     #[test]
-    fn the_middle_of_the_titlebar_and_content_do_not_resize() {
+    fn clicking_inside_the_titlebar_or_app_never_starts_a_resize() {
         let content = Rectangle::new((100, 200).into(), (800, 600).into());
         let at = |x: f64, y: f64| resize_edge_at(content, Point::from((x, y)));
 
@@ -290,4 +269,33 @@
         assert_eq!(at(500.0, 500.0), None);
         assert_eq!(at(50.0, 500.0), None);
         assert_eq!(at(500.0, 900.0), None);
+    }
+
+    #[test]
+    fn lowering_the_workspace_count_moves_the_user_off_a_workspace_that_no_longer_exists() {
+        let (_event_loop, mut state, _guard) = Lucompositor::new_for_test();
+        state.attach_output(&virtual_output("eDP-1", 1920, 1080));
+        state.settings.set_uint_for_test("workspace-count", 4);
+        state.settings.poll();
+        state.switch_workspace(3);
+        assert_eq!(state.active_workspace, 3);
+
+        state.settings.set_uint_for_test("workspace-count", 2);
+        state.settings.poll();
+        state.reconcile_workspace_count();
+        assert_eq!(state.active_workspace, 1);
+    }
+
+    #[test]
+    fn turning_workspaces_off_returns_the_user_to_the_first_workspace() {
+        let (_event_loop, mut state, _guard) = Lucompositor::new_for_test();
+        state.attach_output(&virtual_output("eDP-1", 1920, 1080));
+        state.settings.set_uint_for_test("workspace-count", 3);
+        state.settings.poll();
+        state.switch_workspace(2);
+
+        state.settings.set_boolean_for_test("workspaces-enabled", false);
+        state.settings.poll();
+        state.reconcile_workspace_count();
+        assert_eq!(state.active_workspace, 0);
     }

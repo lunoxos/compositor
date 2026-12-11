@@ -5,12 +5,8 @@ use smithay::{
     desktop::Window,
     input::pointer::MotionEvent,
     output::Output,
-    reexports::{
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
-        wayland_server::protocol::wl_surface::WlSurface,
-    },
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
-    wayland::shell::xdg::ToplevelSurface,
 };
 
 use crate::compositor::Lucompositor;
@@ -18,26 +14,26 @@ use crate::compositor::Lucompositor;
 use super::{
     decoration::{window_content_size, window_inset},
     geometry::{maximized_drag_restore_location, tile_geometry},
+    kind::{WindowStateUpdate, apply_window_state, managed_surface},
     types::{MinimizedWindow, TileSide, TiledWindow},
 };
 
 mod fullscreen;
 
 impl Lucompositor {
-    pub(crate) fn maximize_window(&mut self, surface: &ToplevelSurface) {
-        self.maximize_window_on_output(surface, None);
+    pub(crate) fn maximize_window(&mut self, wl_surface: &WlSurface) {
+        self.maximize_window_on_output(wl_surface, None);
     }
 
     pub(crate) fn maximize_window_on_output(
         &mut self,
-        surface: &ToplevelSurface,
+        wl_surface: &WlSurface,
         target_output: Option<Output>,
     ) {
-        let wl_surface = surface.wl_surface().clone();
-        if self.fullscreen_windows.contains_key(&wl_surface) {
-            self.leave_fullscreen(surface);
+        if self.fullscreen_windows.contains_key(wl_surface) {
+            self.leave_fullscreen(wl_surface);
         }
-        let Some(window) = self.window_for_surface(&wl_surface) else {
+        let Some(window) = self.window_for_surface(wl_surface) else {
             return;
         };
         let Some(location) = self.space.element_location(&window) else {
@@ -52,22 +48,25 @@ impl Lucompositor {
 
         let tile_restore = self
             .tiled_windows
-            .remove(&wl_surface)
+            .remove(wl_surface)
             .map(|tiled| tiled.restore_geometry);
         self.maximized_windows
-            .entry(wl_surface)
+            .entry(wl_surface.clone())
             .or_insert_with(|| {
                 tile_restore.unwrap_or_else(|| Rectangle::new(location, window.geometry().size))
             });
 
         let content_size = window_content_size(&window, output_geometry.size);
         let inset = window_inset(&window);
-        surface.with_pending_state(|state| {
-            state.states.set(xdg_toplevel::State::Maximized);
-            state.size = Some(content_size);
-        });
-        set_tiled_states(surface, None);
-        surface.send_pending_configure();
+        apply_window_state(
+            &window,
+            WindowStateUpdate {
+                maximized: Some(true),
+                tiled: Some(None),
+                size: Some(Some(content_size)),
+                ..Default::default()
+            },
+        );
         self.space
             .map_element(window.clone(), output_geometry.loc + inset, true);
         self.sync_attached_children_positions(&window);
@@ -76,21 +75,21 @@ impl Lucompositor {
 
     pub(crate) fn restore_maximized_window(
         &mut self,
-        surface: &ToplevelSurface,
+        wl_surface: &WlSurface,
         pointer_location: Option<Point<f64, Logical>>,
     ) -> Option<Point<i32, Logical>> {
-        let wl_surface = surface.wl_surface();
         let restore_geometry = self.maximized_windows.remove(wl_surface);
-        let restore_size = restore_geometry.as_ref().map(|geometry| geometry.size);
-
-        surface.with_pending_state(|state| {
-            state.states.unset(xdg_toplevel::State::Maximized);
-            state.size = restore_size;
-        });
-        set_tiled_states(surface, None);
-        surface.send_pending_configure();
-
         let window = self.window_for_surface(wl_surface)?;
+        apply_window_state(
+            &window,
+            WindowStateUpdate {
+                maximized: Some(false),
+                tiled: Some(None),
+                size: Some(restore_geometry.map(|geometry| geometry.size)),
+                ..Default::default()
+            },
+        );
+
         let geometry = restore_geometry?;
         let location = if let Some(pointer) = pointer_location {
             let maximized_location = self.space.element_location(&window)?;
@@ -111,29 +110,36 @@ impl Lucompositor {
         Some(location)
     }
 
-    pub(crate) fn tile_window(&mut self, surface: &ToplevelSurface, side: TileSide) {
-        self.tile_window_on_output(surface, side, None);
+    pub(crate) fn toggle_maximized(&mut self, wl_surface: &WlSurface) {
+        if self.maximized_windows.contains_key(wl_surface) {
+            self.restore_maximized_window(wl_surface, None);
+        } else {
+            self.maximize_window(wl_surface);
+        }
+    }
+
+    pub(crate) fn tile_window(&mut self, wl_surface: &WlSurface, side: TileSide) {
+        self.tile_window_on_output(wl_surface, side, None);
     }
 
     pub(crate) fn tile_window_on_output(
         &mut self,
-        surface: &ToplevelSurface,
+        wl_surface: &WlSurface,
         side: TileSide,
         target_output: Option<Output>,
     ) {
-        let wl_surface = surface.wl_surface().clone();
-        if self.fullscreen_windows.contains_key(&wl_surface) {
-            self.leave_fullscreen(surface);
+        if self.fullscreen_windows.contains_key(wl_surface) {
+            self.leave_fullscreen(wl_surface);
         }
         if self
             .tiled_windows
-            .get(&wl_surface)
+            .get(wl_surface)
             .is_some_and(|tiled| tiled.side == side)
         {
-            self.restore_tiled_window(surface, None);
+            self.restore_tiled_window(wl_surface, None);
             return;
         }
-        let Some(window) = self.window_for_surface(&wl_surface) else {
+        let Some(window) = self.window_for_surface(wl_surface) else {
             return;
         };
         let Some(location) = self.space.element_location(&window) else {
@@ -148,14 +154,14 @@ impl Lucompositor {
 
         let restore_geometry = self
             .tiled_windows
-            .remove(&wl_surface)
+            .remove(wl_surface)
             .map(|tiled| tiled.restore_geometry)
-            .or_else(|| self.maximized_windows.remove(&wl_surface))
+            .or_else(|| self.maximized_windows.remove(wl_surface))
             .unwrap_or_else(|| Rectangle::new(location, window.geometry().size));
 
         let tile_rect = tile_geometry(usable_geometry, side);
         self.tiled_windows.insert(
-            wl_surface,
+            wl_surface.clone(),
             TiledWindow {
                 side,
                 restore_geometry,
@@ -164,12 +170,15 @@ impl Lucompositor {
 
         let content_size = window_content_size(&window, tile_rect.size);
         let inset = window_inset(&window);
-        surface.with_pending_state(|state| {
-            state.states.unset(xdg_toplevel::State::Maximized);
-            state.size = Some(content_size);
-        });
-        set_tiled_states(surface, Some(side));
-        surface.send_pending_configure();
+        apply_window_state(
+            &window,
+            WindowStateUpdate {
+                maximized: Some(false),
+                tiled: Some(Some(side)),
+                size: Some(Some(content_size)),
+                ..Default::default()
+            },
+        );
         self.space
             .map_element(window.clone(), tile_rect.loc + inset, true);
         self.sync_attached_children_positions(&window);
@@ -178,21 +187,23 @@ impl Lucompositor {
 
     pub(crate) fn restore_tiled_window(
         &mut self,
-        surface: &ToplevelSurface,
+        wl_surface: &WlSurface,
         pointer_location: Option<Point<f64, Logical>>,
     ) -> Option<Point<i32, Logical>> {
-        let wl_surface = surface.wl_surface();
-        let tiled = self.tiled_windows.remove(wl_surface);
-        let restore_geometry = tiled.map(|t| t.restore_geometry);
-        let restore_size = restore_geometry.as_ref().map(|geometry| geometry.size);
-
-        surface.with_pending_state(|state| {
-            state.size = restore_size;
-        });
-        set_tiled_states(surface, None);
-        surface.send_pending_configure();
-
+        let restore_geometry = self
+            .tiled_windows
+            .remove(wl_surface)
+            .map(|tiled| tiled.restore_geometry);
         let window = self.window_for_surface(wl_surface)?;
+        apply_window_state(
+            &window,
+            WindowStateUpdate {
+                tiled: Some(None),
+                size: Some(restore_geometry.map(|geometry| geometry.size)),
+                ..Default::default()
+            },
+        );
+
         let geometry = restore_geometry?;
         let location = if let Some(pointer) = pointer_location {
             let tiled_location = self.space.element_location(&window)?;
@@ -210,9 +221,7 @@ impl Lucompositor {
 
     fn minimize_single_window(&mut self, wl_surface: &WlSurface) {
         if self.fullscreen_windows.contains_key(wl_surface) {
-            if let Some(toplevel) = self.toplevel_for_surface(wl_surface) {
-                self.leave_fullscreen(&toplevel);
-            }
+            self.leave_fullscreen(wl_surface);
         }
         let Some(window) = self.window_for_surface(wl_surface) else {
             return;
@@ -220,15 +229,15 @@ impl Lucompositor {
         let Some(location) = self.space.element_location(&window) else {
             return;
         };
-        let Some(toplevel) = window.toplevel() else {
-            return;
-        };
 
         window.set_activated(false);
-        toplevel.with_pending_state(|state| {
-            state.states.set(xdg_toplevel::State::Suspended);
-        });
-        toplevel.send_pending_configure();
+        apply_window_state(
+            &window,
+            WindowStateUpdate {
+                suspended: Some(true),
+                ..Default::default()
+            },
+        );
 
         self.space.unmap_elem(&window);
         self.minimized_windows.insert(
@@ -250,9 +259,7 @@ impl Lucompositor {
             let mut list = self.attached_descendants(&root);
             list.reverse();
             list.push(root);
-            list.into_iter()
-                .filter_map(|w| w.toplevel().map(|t| t.wl_surface().clone()))
-                .collect::<Vec<_>>()
+            list.iter().filter_map(managed_surface).collect::<Vec<_>>()
         } else {
             vec![wl_surface.clone()]
         };
@@ -284,13 +291,15 @@ impl Lucompositor {
         pointer.frame(self);
     }
 
+    fn parent_of_any_surface(&self, wl_surface: &WlSurface) -> Option<WlSurface> {
+        let window = self.window_for_any_surface(wl_surface)?;
+        self.window_parent_surface(&window)
+    }
+
     fn minimized_or_mapped_root(&self, wl_surface: &WlSurface) -> WlSurface {
         let mut current = wl_surface.clone();
         let mut visited = vec![current.clone()];
-        while let Some(parent) = self
-            .toplevel_for_surface(&current)
-            .and_then(|toplevel| toplevel.parent())
-        {
+        while let Some(parent) = self.parent_of_any_surface(&current) {
             if visited.contains(&parent)
                 || (!self.minimized_windows.contains_key(&parent)
                     && self.window_for_surface(&parent).is_none())
@@ -314,11 +323,7 @@ impl Lucompositor {
                 if visited.contains(candidate) {
                     continue;
                 }
-                let is_child = self
-                    .toplevel_for_surface(candidate)
-                    .and_then(|toplevel| toplevel.parent())
-                    .is_some_and(|p| p == parent);
-                if is_child {
+                if self.parent_of_any_surface(candidate).as_ref() == Some(&parent) {
                     visited.push(candidate.clone());
                     result.push(candidate.clone());
                     queue.push_back(candidate.clone());
@@ -332,13 +337,13 @@ impl Lucompositor {
         let Some(minimized) = self.minimized_windows.remove(wl_surface) else {
             return false;
         };
-        let Some(toplevel) = minimized.window.toplevel() else {
-            return false;
-        };
-        toplevel.with_pending_state(|state| {
-            state.states.unset(xdg_toplevel::State::Suspended);
-        });
-        toplevel.send_pending_configure();
+        apply_window_state(
+            &minimized.window,
+            WindowStateUpdate {
+                suspended: Some(false),
+                ..Default::default()
+            },
+        );
         self.space
             .map_element(minimized.window, minimized.location, true);
         self.foreign_toplevel_state
@@ -384,10 +389,9 @@ impl Lucompositor {
         area: Rectangle<i32, Logical>,
         raise: bool,
     ) {
-        let Some(toplevel) = window.toplevel().cloned() else {
+        let Some(surface) = managed_surface(window) else {
             return;
         };
-        let surface = toplevel.wl_surface().clone();
         let inset = window_inset(window);
         let content_rect = if self.maximized_windows.contains_key(&surface) {
             Some(area)
@@ -400,34 +404,14 @@ impl Lucompositor {
             return;
         };
         let content_size = window_content_size(window, content_rect.size);
-        toplevel.with_pending_state(|pending| {
-            pending.size = Some(content_size);
-        });
-        toplevel.send_pending_configure();
+        apply_window_state(
+            window,
+            WindowStateUpdate {
+                size: Some(Some(content_size)),
+                ..Default::default()
+            },
+        );
         self.space
             .map_element(window.clone(), content_rect.loc + inset, raise);
     }
-}
-
-fn set_tiled_states(surface: &ToplevelSurface, side: Option<TileSide>) {
-    surface.with_pending_state(|state| match side {
-        Some(TileSide::Left) => {
-            state.states.set(xdg_toplevel::State::TiledLeft);
-            state.states.unset(xdg_toplevel::State::TiledRight);
-            state.states.set(xdg_toplevel::State::TiledTop);
-            state.states.set(xdg_toplevel::State::TiledBottom);
-        }
-        Some(TileSide::Right) => {
-            state.states.unset(xdg_toplevel::State::TiledLeft);
-            state.states.set(xdg_toplevel::State::TiledRight);
-            state.states.set(xdg_toplevel::State::TiledTop);
-            state.states.set(xdg_toplevel::State::TiledBottom);
-        }
-        None => {
-            state.states.unset(xdg_toplevel::State::TiledLeft);
-            state.states.unset(xdg_toplevel::State::TiledRight);
-            state.states.unset(xdg_toplevel::State::TiledTop);
-            state.states.unset(xdg_toplevel::State::TiledBottom);
-        }
-    });
 }

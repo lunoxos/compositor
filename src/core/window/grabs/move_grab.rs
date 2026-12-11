@@ -14,7 +14,7 @@ use smithay::{
 
 use crate::{
     compositor::Lucompositor,
-    core::window::{TileSide, window_frame_size, window_inset},
+    core::window::{TileSide, managed_surface, window_frame_size, window_inset},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,11 +156,12 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
         handle.motion(data, None, event);
 
         let delta = event.location - self.start_data.location;
-        let Some(toplevel) = self.window.toplevel() else {
+        let Some(surface) = managed_surface(&self.window) else {
             return;
         };
-        let is_maximized = data.maximized_windows.contains_key(toplevel.wl_surface());
-        let is_tiled = data.tiled_windows.contains_key(toplevel.wl_surface());
+        let drag = data.settings.drag();
+        let is_maximized = data.maximized_windows.contains_key(&surface);
+        let is_tiled = data.tiled_windows.contains_key(&surface);
 
         if !self.started {
             let distance_squared = delta.x * delta.x + delta.y * delta.y;
@@ -168,11 +169,10 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
                 return;
             }
             if is_maximized || is_tiled {
-                if !data.settings.unmaximize_on_drag() {
+                if !drag.unmaximize_on_drag {
                     return;
                 }
-                let threshold = data.settings.drag_threshold() as f64;
-                if distance_squared < threshold * threshold {
+                if distance_squared < drag.threshold * drag.threshold {
                     return;
                 }
             }
@@ -180,25 +180,16 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
             self.started = true;
         }
 
-        let Some(toplevel) = self.window.toplevel() else {
-            return;
-        };
-        if data.maximized_windows.contains_key(toplevel.wl_surface()) {
-            if !data.settings.unmaximize_on_drag() {
+        if is_maximized || is_tiled {
+            if !drag.unmaximize_on_drag {
                 return;
             }
-            if let Some(location) =
-                data.restore_maximized_window(toplevel, Some(self.start_data.location))
-            {
-                self.initial_window_location = location;
-            }
-        } else if data.tiled_windows.contains_key(toplevel.wl_surface()) {
-            if !data.settings.unmaximize_on_drag() {
-                return;
-            }
-            if let Some(location) =
-                data.restore_tiled_window(toplevel, Some(self.start_data.location))
-            {
+            let restored = if is_maximized {
+                data.restore_maximized_window(&surface, Some(self.start_data.location))
+            } else {
+                data.restore_tiled_window(&surface, Some(self.start_data.location))
+            };
+            if let Some(location) = restored {
                 self.initial_window_location = location;
             }
         }
@@ -217,13 +208,12 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
 
         let inset = window_inset(&self.window);
         let new_location = if let Some(area) = area {
-            let threshold = data.settings.drag_threshold() as f64;
             let (clamped, snap) = clamp_window_drag(
                 raw_location - inset.to_f64(),
                 delta,
                 window_frame_size(&self.window, self.window.geometry().size),
                 area,
-                threshold,
+                drag.threshold,
                 &mut self.edge_resistance,
             );
             self.pending_snap = snap.map(|edge| (edge, target_output));
@@ -260,25 +250,23 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
     ) {
         handle.button(data, event);
 
-        const BTN_LEFT: u32 = 0x110;
-
-        if !handle.current_pressed().contains(&BTN_LEFT) {
+        if !handle.current_pressed().contains(&self.start_data.button) {
             handle.unset_grab(self, data, event.serial, event.time, true);
-            if self.started && data.settings.edge_snapping() {
-                let toplevel = self.window.toplevel().cloned();
-                if let Some(toplevel) = toplevel {
-                    match self.pending_snap.take() {
-                        Some((EdgeSnap::Top, target_output)) => {
-                            data.maximize_window_on_output(&toplevel, target_output);
-                        }
-                        Some((EdgeSnap::Left, target_output)) => {
-                            data.tile_window_on_output(&toplevel, TileSide::Left, target_output);
-                        }
-                        Some((EdgeSnap::Right, target_output)) => {
-                            data.tile_window_on_output(&toplevel, TileSide::Right, target_output);
-                        }
-                        None => {}
+            if self.started
+                && data.settings.drag().edge_snapping
+                && let Some(surface) = managed_surface(&self.window)
+            {
+                match self.pending_snap.take() {
+                    Some((EdgeSnap::Top, target_output)) => {
+                        data.maximize_window_on_output(&surface, target_output);
                     }
+                    Some((EdgeSnap::Left, target_output)) => {
+                        data.tile_window_on_output(&surface, TileSide::Left, target_output);
+                    }
+                    Some((EdgeSnap::Right, target_output)) => {
+                        data.tile_window_on_output(&surface, TileSide::Right, target_output);
+                    }
+                    None => {}
                 }
             }
         }

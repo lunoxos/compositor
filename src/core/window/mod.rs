@@ -2,6 +2,7 @@ pub mod grabs;
 
 mod decoration;
 mod geometry;
+pub(crate) mod kind;
 mod lifecycle;
 mod output;
 mod types;
@@ -14,10 +15,12 @@ pub use decoration::{
 pub(crate) use decoration::{uses_server_side_decorations, window_frame_size, window_inset};
 #[cfg(test)]
 pub use decoration::{decorated_content_size, decorated_frame_size};
+#[cfg(test)]
 pub(crate) use geometry::{
     maximized_drag_restore_location, next_horizontal_output_origin, point_in_any_output,
     relocate_rect_to_area, tile_geometry, window_center,
 };
+pub(crate) use kind::{managed_surface, window_metadata};
 pub use types::{FullscreenWindow, MAX_WORKSPACE_COUNT, MinimizedWindow, TileSide, TiledWindow};
 
 #[cfg(test)]

@@ -15,10 +15,14 @@ use smithay::{
         pointer::CursorImageStatus,
     },
     reexports::{
-        calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction, generic::Generic},
+        calloop::{
+            EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction,
+            generic::Generic,
+            ping::{Ping, make_ping},
+        },
         input::Device as LibinputDevice,
         wayland_server::{
-            Display, DisplayHandle,
+            Client, Display, DisplayHandle,
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
         },
@@ -28,6 +32,7 @@ use smithay::{
         compositor::{CompositorClientState, CompositorState},
         fractional_scale::FractionalScaleManagerState,
         output::OutputManagerState,
+        security_context::{SecurityContext, SecurityContextState},
         selection::data_device::DataDeviceState,
         selection::primary_selection::PrimarySelectionState,
         shell::{
@@ -51,13 +56,13 @@ use crate::{
         },
         window::{FullscreenWindow, MinimizedWindow, TiledWindow},
     },
-    compositor::switcher::SwitcherState,
+    compositor::{spawn::ChildEnvironment, switcher::SwitcherState},
     frames::{
         cursor::CursorManager,
-        decoration::CachedTitlebar,
+        decoration::{CachedTitlebar, TitlebarCacheKey},
     },
     wayland::{
-        clipboard::ClipboardCapture,
+        clipboard::ClipboardState,
         foreign_toplevel::ForeignToplevelManagementState,
         workspace::WorkspaceState,
     },
@@ -67,6 +72,8 @@ pub struct Lucompositor {
     pub start_time: std::time::Instant,
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
+    pub handle: LoopHandle<'static, Lucompositor>,
+    pub child_environment: ChildEnvironment,
 
     pub space: Space<Window>,
     pub loop_signal: LoopSignal,
@@ -75,6 +82,7 @@ pub struct Lucompositor {
     pub xdg_shell_state: XdgShellState,
     pub decoration_state: XdgDecorationState,
     pub activation_state: XdgActivationState,
+    pub security_context_state: SecurityContextState,
     pub viewporter_state: ViewporterState,
     pub fractional_scale_manager_state: FractionalScaleManagerState,
     pub layer_shell_state: WlrLayerShellState,
@@ -104,9 +112,9 @@ pub struct Lucompositor {
     pub settings: CompositorSettings,
     pub cursor_status: CursorImageStatus,
     pub cursor_manager: CursorManager,
-    pub(crate) decorations: HashMap<WlSurface, CachedTitlebar>,
-    pub(crate) pending_clipboard_mime: Option<String>,
-    pub(crate) clipboard_capture: Option<ClipboardCapture>,
+    pub(crate) decorations: HashMap<TitlebarCacheKey, CachedTitlebar>,
+    pub(crate) clipboard: ClipboardState,
+    pub(crate) client_disconnect_ping: Ping,
     pub window_mru: Vec<WlSurface>,
     pub(crate) switcher: SwitcherState,
     pub session: Option<LibSeatSession>,
@@ -119,11 +127,12 @@ pub struct Lucompositor {
     pub applied_pointer: PointerSettings,
     pub applied_output_scale: OutputScaleSettings,
     pub applied_appearance: AppearanceSettings,
+    pub applied_disable_server_side_decorations: bool,
 }
 
 impl Lucompositor {
     pub fn new(
-        event_loop: &mut EventLoop<Self>,
+        event_loop: &mut EventLoop<'static, Self>,
         display: Display<Self>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let settings = CompositorSettings::new()?;
@@ -144,7 +153,7 @@ impl Lucompositor {
     }
 
     fn new_with_settings(
-        event_loop: &mut EventLoop<Self>,
+        event_loop: &mut EventLoop<'static, Self>,
         display: Display<Self>,
         settings: CompositorSettings,
         listen_socket: bool,
@@ -157,13 +166,16 @@ impl Lucompositor {
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         let decoration_state = XdgDecorationState::new::<Self>(&dh);
         let activation_state = XdgActivationState::new::<Self>(&dh);
+        let security_context_state =
+            SecurityContextState::new::<Self, _>(&dh, client_is_unsandboxed);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
         let foreign_toplevel_state = ForeignToplevelManagementState::new::<Self>(&dh);
         let workspace_state = WorkspaceState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let popups = PopupManager::default();
-        let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
+        let layer_shell_state =
+            WlrLayerShellState::new_with_filter::<Self, _>(&dh, client_is_unsandboxed);
         let xwayland_shell_state = XWaylandShellState::new::<Self>(&dh);
 
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
@@ -172,12 +184,13 @@ impl Lucompositor {
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
 
         let mut seat_state = SeatState::new();
-        let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "winit");
+        let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
 
         let pointer_settings = settings.pointer();
         let output_scale_settings = settings.output_scale_settings();
         let keyboard_settings = settings.keyboard();
         let appearance_settings = settings.appearance();
+        let disable_server_side_decorations = settings.disable_server_side_decorations();
         let cursor_manager =
             CursorManager::new(&appearance_settings.cursor_theme, appearance_settings.cursor_size);
         let xkb_config = XkbConfig {
@@ -212,10 +225,22 @@ impl Lucompositor {
         };
 
         let loop_signal = event_loop.get_signal();
+        let (client_disconnect_ping, disconnect_source) = make_ping()?;
+        event_loop
+            .handle()
+            .insert_source(disconnect_source, |_, _, state| {
+                state.restore_clipboard_if_orphaned();
+            })?;
+        let mut child_environment = ChildEnvironment::default();
+        child_environment.set("WAYLAND_DISPLAY", socket_name.to_string_lossy());
+        child_environment.set("XCURSOR_THEME", appearance_settings.cursor_theme.clone());
+        child_environment.set("XCURSOR_SIZE", appearance_settings.cursor_size.to_string());
 
         Ok(Self {
             start_time,
             display_handle: dh,
+            handle: event_loop.handle(),
+            child_environment,
 
             space,
             loop_signal,
@@ -225,6 +250,7 @@ impl Lucompositor {
             xdg_shell_state,
             decoration_state,
             activation_state,
+            security_context_state,
             viewporter_state,
             fractional_scale_manager_state,
             shm_state,
@@ -254,8 +280,8 @@ impl Lucompositor {
             cursor_status: CursorImageStatus::default_named(),
             cursor_manager,
             decorations: HashMap::new(),
-            pending_clipboard_mime: None,
-            clipboard_capture: None,
+            clipboard: ClipboardState::default(),
+            client_disconnect_ping,
             window_mru: Vec::new(),
             switcher: SwitcherState::default(),
             session: None,
@@ -267,13 +293,14 @@ impl Lucompositor {
             libinput_devices: Vec::new(),
             applied_pointer: pointer_settings,
             applied_output_scale: output_scale_settings,
+            applied_disable_server_side_decorations: disable_server_side_decorations,
             applied_appearance: appearance_settings,
         })
     }
 
     fn init_wayland_listener(
         display: Display<Lucompositor>,
-        event_loop: &mut EventLoop<Self>,
+        event_loop: &mut EventLoop<'static, Self>,
     ) -> Result<OsString, Box<dyn std::error::Error>> {
         let listening_socket = ListeningSocketSource::new_auto()?;
 
@@ -282,9 +309,13 @@ impl Lucompositor {
         let loop_handle = event_loop.handle();
 
         loop_handle.insert_source(listening_socket, move |client_stream, _, state| {
+            let client_state = ClientState {
+                disconnect_ping: Some(state.client_disconnect_ping.clone()),
+                ..ClientState::default()
+            };
             if let Err(error) = state
                 .display_handle
-                .insert_client(client_stream, Arc::new(ClientState::default()))
+                .insert_client(client_stream, Arc::new(client_state))
             {
                 tracing::warn!(?error, "failed to accept Wayland client");
             }
@@ -297,7 +328,7 @@ impl Lucompositor {
 
     fn attach_display(
         display: Display<Lucompositor>,
-        event_loop: &mut EventLoop<Self>,
+        event_loop: &mut EventLoop<'static, Self>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         event_loop.handle().insert_source(
             Generic::new(display, Interest::READ, Mode::Level),
@@ -323,10 +354,8 @@ impl Lucompositor {
             let output_origin = output_geometry.loc.to_f64();
             let output_position = pos - output_origin;
             let map = smithay::desktop::layer_map_for_output(output);
-            for layer in [
-                smithay::wayland::shell::wlr_layer::Layer::Overlay,
-                smithay::wayland::shell::wlr_layer::Layer::Top,
-            ] {
+            let fullscreen = self.fullscreen_window_for_output(output).is_some();
+            for &layer in crate::frames::scene::visible_layers(fullscreen, true) {
                 if let Some(layer_surface) = map.layer_under(layer, output_position) {
                     let Some(geo) = map.layer_geometry(layer_surface) else {
                         continue;
@@ -362,9 +391,21 @@ impl Lucompositor {
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    pub security_context: Option<SecurityContext>,
+    pub disconnect_ping: Option<Ping>,
+}
+
+pub fn client_is_unsandboxed(client: &Client) -> bool {
+    client
+        .get_data::<ClientState>()
+        .is_none_or(|state| state.security_context.is_none())
 }
 
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {
+        if let Some(ping) = self.disconnect_ping.as_ref() {
+            ping.ping();
+        }
+    }
 }

@@ -9,17 +9,18 @@ use smithay::{
             AxisFrame, ButtonEvent, Focus, GrabStartData, MotionEvent, RelativeMotionEvent,
         },
     },
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size},
-    wayland::shell::xdg::ToplevelSurface,
 };
 
 use crate::{
-    compositor::{Lucompositor, spawn},
+    compositor::Lucompositor,
     core::{
         keybindings::{Action, Binding, Shortcut},
         window::{
             TileSide,
             grabs::{MoveSurfaceGrab, ResizeSurfaceGrab},
+            managed_surface,
         },
     },
 };
@@ -237,10 +238,9 @@ impl Lucompositor {
                     .filter(|_| button == BTN_LEFT)
                     .and_then(|location| self.resize_edge_window_at(location))
                 {
-                    let Some(toplevel) = window.toplevel() else {
+                    let Some(surface) = managed_surface(&window) else {
                         return;
                     };
-                    let surface = toplevel.wl_surface().clone();
                     let Some(initial_location) = self.space.element_location(&window) else {
                         return;
                     };
@@ -270,10 +270,9 @@ impl Lucompositor {
                             .map(|window| (window, location))
                     })
                 {
-                    let Some(toplevel) = window.toplevel() else {
+                    let Some(surface) = managed_surface(&window) else {
                         return;
                     };
-                    let surface = toplevel.wl_surface().clone();
                     let initial_location =
                         self.space.element_location(&window).unwrap_or_default();
                     self.focus_window_from_pointer(window.clone(), serial);
@@ -357,48 +356,45 @@ impl Lucompositor {
 
     fn run_binding(&mut self, binding: &Binding, shortcut: Option<Shortcut>) {
         let action = match binding {
-            Binding::Command(command) => return spawn::spawn_shell_command(command),
+            Binding::Command(command) => return self.spawn_shell_command(command),
             Binding::Action(action) => action,
         };
+        let focused = focused_window_surface(self);
         match action {
-            Action::Terminal => spawn::spawn_terminal(),
+            Action::Terminal => self.spawn_terminal(),
             Action::Quit => self.quit_session(),
             Action::CloseWindow => {
-                if let Some(toplevel) = focused_toplevel(self) {
-                    toplevel.send_close();
+                if let Some(surface) = focused {
+                    self.close_window(&surface);
                 }
             }
             Action::MinimizeWindow => {
-                if let Some(toplevel) = focused_toplevel(self) {
-                    self.minimize_window(toplevel.wl_surface());
+                if let Some(surface) = focused {
+                    self.minimize_window(&surface);
                 }
             }
             Action::MaximizeWindow => {
-                if let Some(toplevel) = focused_toplevel(self) {
-                    if self.maximized_windows.contains_key(toplevel.wl_surface()) {
-                        self.restore_maximized_window(&toplevel, None);
-                    } else {
-                        self.maximize_window(&toplevel);
-                    }
+                if let Some(surface) = focused {
+                    self.toggle_maximized(&surface);
                 }
             }
             Action::FullscreenWindow => {
-                if let Some(toplevel) = focused_toplevel(self) {
-                    if self.fullscreen_windows.contains_key(toplevel.wl_surface()) {
-                        self.leave_fullscreen(&toplevel);
+                if let Some(surface) = focused {
+                    if self.fullscreen_windows.contains_key(&surface) {
+                        self.leave_fullscreen(&surface);
                     } else {
-                        self.fullscreen_window(&toplevel, None);
+                        self.fullscreen_window(&surface, None);
                     }
                 }
             }
             Action::TileLeft => {
-                if let Some(toplevel) = focused_toplevel(self) {
-                    self.tile_window(&toplevel, TileSide::Left);
+                if let Some(surface) = focused {
+                    self.tile_window(&surface, TileSide::Left);
                 }
             }
             Action::TileRight => {
-                if let Some(toplevel) = focused_toplevel(self) {
-                    self.tile_window(&toplevel, TileSide::Right);
+                if let Some(surface) = focused {
+                    self.tile_window(&surface, TileSide::Right);
                 }
             }
             Action::SwitchWindows => self.trigger_window_switcher(1, shortcut),
@@ -408,17 +404,17 @@ impl Lucompositor {
             Action::SwitchWorkspaceNext => self.step_workspace(1),
             Action::SwitchWorkspace(index) => self.switch_workspace(*index as usize),
             Action::MoveToWorkspace(index) => {
-                if let Some(toplevel) = focused_toplevel(self) {
-                    self.move_window_to_workspace(toplevel.wl_surface(), *index as usize);
+                if let Some(surface) = focused {
+                    self.move_window_to_workspace(&surface, *index as usize);
                 }
             }
         }
     }
 }
 
-fn focused_toplevel(state: &Lucompositor) -> Option<ToplevelSurface> {
+fn focused_window_surface(state: &Lucompositor) -> Option<WlSurface> {
     let surface = state.seat.get_keyboard()?.current_focus()?;
-    state.toplevel_for_surface(&surface)
+    state.has_window(&surface).then_some(surface)
 }
 
 pub(crate) fn output_geometries(

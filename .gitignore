@@ -2,11 +2,6 @@
 /target/
 **/*.rs.bk
 
-# Cargo
-Cargo.lock
-# Note: for a binary/compositor project, you generally *do* want to commit Cargo.lock.
-# If you decide to commit it, remove the line above. For an application (not a library),
-# committing Cargo.lock is recommended so builds are reproducible.
 
 # Debug/editor files
 *.swp

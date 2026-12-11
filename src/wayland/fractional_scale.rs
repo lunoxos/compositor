@@ -1,5 +1,6 @@
 use smithay::{
     desktop::layer_map_for_output,
+    wayland::seat::WaylandFocus,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     wayland::{
         compositor::{TraversalAction, with_states, with_surface_tree_downward},
@@ -18,8 +19,9 @@ impl FractionalScaleHandler for Lucompositor {
 
 impl Lucompositor {
     pub(crate) fn preferred_scale_for_surface(&self, surface: &WlSurface) -> f64 {
-        if let Some(window) = self.window_for_surface(surface)
-            && let Some(output) = self.output_for_window(&window)
+        if let Some(window) = self.space.elements().find(|window| {
+            window.wl_surface().is_some_and(|candidate| candidate.as_ref() == surface)
+        }) && let Some(output) = self.output_for_window(window)
         {
             return output.current_scale().fractional_scale();
         }
@@ -31,19 +33,9 @@ impl Lucompositor {
     }
 
     pub(crate) fn update_fractional_scales_for_all_surfaces(&self, scale: f64) {
-        for window in self.space.elements() {
-            if let Some(toplevel) = window.toplevel() {
-                set_surface_tree_preferred_scale(toplevel.wl_surface(), scale);
-            }
-        }
-        for minimized in self.minimized_windows.values() {
-            if let Some(toplevel) = minimized.window.toplevel() {
-                set_surface_tree_preferred_scale(toplevel.wl_surface(), scale);
-            }
-        }
-        for hidden in self.hidden_workspace_windows.values() {
-            if let Some(toplevel) = hidden.window.toplevel() {
-                set_surface_tree_preferred_scale(toplevel.wl_surface(), scale);
+        for window in self.all_windows() {
+            if let Some(surface) = window.wl_surface() {
+                set_surface_tree_preferred_scale(&surface, scale);
             }
         }
         for output in self.space.outputs() {

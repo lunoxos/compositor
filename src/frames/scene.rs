@@ -52,19 +52,29 @@ impl From<DecorationElement> for SceneElement {
     }
 }
 
+pub fn visible_layers(fullscreen: bool, foreground: bool) -> &'static [Layer] {
+    match (fullscreen, foreground) {
+        (false, true) => &[Layer::Overlay, Layer::Top],
+        (false, false) => &[Layer::Bottom, Layer::Background],
+        (true, true) => &[Layer::Overlay],
+        (true, false) => &[],
+    }
+}
+
 fn layer_elements(
     renderer: &mut GlesRenderer,
     output: &Output,
-    background: bool,
+    layers: &[Layer],
 ) -> Vec<SceneElement> {
+    if layers.is_empty() {
+        return Vec::new();
+    }
     let scale = output.current_scale().fractional_scale();
     let layer_map = layer_map_for_output(output);
     layer_map
         .layers()
         .rev()
-        .filter(|surface| {
-            matches!(surface.layer(), Layer::Background | Layer::Bottom) == background
-        })
+        .filter(|surface| layers.contains(&surface.layer()))
         .filter_map(|surface| {
             layer_map
                 .layer_geometry(surface)
@@ -104,7 +114,8 @@ pub fn scene_elements(
     let output_geometry = space.output_geometry(output)?;
     let scale = Scale::from(output.current_scale().fractional_scale());
 
-    let mut elements = layer_elements(renderer, output, false);
+    let fullscreen = fullscreen_space.is_some();
+    let mut elements = layer_elements(renderer, output, visible_layers(fullscreen, true));
 
     for window in space.elements().rev() {
         let Some(location) = space.element_location(window) else {
@@ -139,6 +150,6 @@ pub fn scene_elements(
         }
     }
 
-    elements.extend(layer_elements(renderer, output, true));
+    elements.extend(layer_elements(renderer, output, visible_layers(fullscreen, false)));
     Some(elements)
 }

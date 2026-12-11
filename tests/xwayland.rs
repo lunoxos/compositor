@@ -1,100 +1,62 @@
-use std::{
-    env, fs,
-    io::{ErrorKind, Read},
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
-};
-
-const RUN_TIME: Duration = Duration::from_secs(5);
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
+use super::{apply_configure_request, resize_edge_from_x11};
+use crate::core::window::{grabs::resize_grab::ResizeEdge, kind::x11_configure_target};
+use smithay::{utils::Rectangle, xwayland::xwm::ResizeEdge as X11ResizeEdge};
 
 #[test]
-fn xeyes_keeps_running_for_five_seconds() {
-    let display = xwayland_display().unwrap_or_else(|| {
-        panic!("no running Xwayland display found; start Lunox before running this test")
-    });
+fn x11_app_asking_for_a_new_size_keeps_its_position() {
+    let current = Rectangle::new((100, 200).into(), (800, 600).into());
+    assert_eq!(
+        apply_configure_request(current, None, None, Some(1024), Some(768)),
+        Rectangle::new((100, 200).into(), (1024, 768).into())
+    );
+}
 
-    let mut child = match Command::new("xeyes")
-        .env("DISPLAY", &display)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            panic!("xeyes is not installed; install the x11-apps package")
-        }
-        Err(error) => panic!("failed to start xeyes: {error}"),
-    };
+#[test]
+fn x11_app_restoring_its_saved_position_is_honoured() {
+    let current = Rectangle::new((0, 0).into(), (800, 600).into());
+    assert_eq!(
+        apply_configure_request(current, Some(300), Some(-20), None, None),
+        Rectangle::new((300, -20).into(), (800, 600).into())
+    );
+}
 
-    let deadline = Instant::now() + RUN_TIME;
-    loop {
-        if let Some(status) = child.try_wait().expect("failed to poll xeyes") {
-            let mut stderr = String::new();
-            if let Some(mut pipe) = child.stderr.take() {
-                let _ = pipe.read_to_string(&mut stderr);
-            }
-            panic!(
-                "xeyes exited before {RUN_TIME:?} on DISPLAY {display} with {status}; stderr: {stderr}"
-            );
-        }
+#[test]
+fn x11_app_requesting_a_zero_size_window_still_gets_a_visible_pixel() {
+    let current = Rectangle::new((10, 10).into(), (800, 600).into());
+    assert_eq!(
+        apply_configure_request(current, None, None, Some(0), Some(0)).size,
+        (1, 1).into()
+    );
+}
 
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return;
-        }
-
-        thread::sleep(POLL_INTERVAL);
+#[test]
+fn every_x11_resize_handle_maps_to_the_same_edge_as_wayland() {
+    let cases = [
+        (X11ResizeEdge::Top, ResizeEdge::TOP),
+        (X11ResizeEdge::Bottom, ResizeEdge::BOTTOM),
+        (X11ResizeEdge::Left, ResizeEdge::LEFT),
+        (X11ResizeEdge::Right, ResizeEdge::RIGHT),
+        (X11ResizeEdge::TopLeft, ResizeEdge::TOP_LEFT),
+        (X11ResizeEdge::TopRight, ResizeEdge::TOP_RIGHT),
+        (X11ResizeEdge::BottomLeft, ResizeEdge::BOTTOM_LEFT),
+        (X11ResizeEdge::BottomRight, ResizeEdge::BOTTOM_RIGHT),
+    ];
+    for (x11, wayland) in cases {
+        assert_eq!(resize_edge_from_x11(x11), wayland, "{x11:?}");
     }
 }
 
-fn xwayland_display() -> Option<String> {
-    let mut displays = Vec::new();
-
-    for entry in fs::read_dir("/tmp/.X11-unix").ok()? {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let Some(number) = name.strip_prefix('X') else {
-            continue;
-        };
-        if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) {
-            continue;
-        }
-        let Ok(pid) = fs::read_to_string(format!("/tmp/.X{number}-lock")) else {
-            continue;
-        };
-        let Ok(pid) = pid.trim().parse::<u32>() else {
-            continue;
-        };
-        if process_name(pid).as_deref() != Some("lucompositor") {
-            continue;
-        }
-        let Ok(number) = number.parse::<u32>() else {
-            continue;
-        };
-        displays.push((number, format!(":{number}")));
-    }
-
-    if let Some(current) = env::var("DISPLAY").ok().filter(|display| !display.is_empty()) {
-        for (_, display) in &displays {
-            if display == &current {
-                return Some(display.clone());
-            }
-        }
-    }
-
-    displays.sort();
-    displays.pop().map(|(_, display)| display)
+#[test]
+fn x11_menus_open_under_the_window_after_it_was_moved() {
+    let told_app = Rectangle::new((0, 0).into(), (640, 480).into());
+    assert_eq!(
+        x11_configure_target((250, 120).into(), told_app),
+        Some(Rectangle::new((250, 120).into(), (640, 480).into()))
+    );
 }
 
-fn process_name(pid: u32) -> Option<String> {
-    fs::read_to_string(format!("/proc/{pid}/comm"))
-        .ok()
-        .map(|name| name.trim().to_string())
+#[test]
+fn x11_window_that_did_not_move_is_not_flooded_with_configure_events() {
+    let told_app = Rectangle::new((250, 120).into(), (640, 480).into());
+    assert_eq!(x11_configure_target((250, 120).into(), told_app), None);
 }

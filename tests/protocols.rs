@@ -1,0 +1,180 @@
+use crate::compositor::{
+    ClientState, Lucompositor,
+    test_support::{ClientDecorationMode, TestClient, server_toplevel},
+};
+use crate::core::window::uses_server_side_decorations;
+use crate::wayland::decoration::negotiated_decoration_mode;
+use smithay::{
+    desktop::Window,
+    reexports::{
+        calloop::EventLoop,
+        wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
+    },
+    wayland::security_context::SecurityContext,
+};
+
+const PRIVILEGED_GLOBALS: &[&str] = &[
+    "zwlr_layer_shell_v1",
+    "zwlr_foreign_toplevel_manager_v1",
+    "ext_workspace_manager_v1",
+    "wp_security_context_manager_v1",
+];
+
+fn disable_server_side_decorations(state: &mut Lucompositor, disable: bool) {
+    state
+        .settings
+        .set_boolean_for_test("disable-server-side-decorations", disable);
+    state.settings.poll();
+    state.sync_decoration_mode();
+}
+
+fn connect(event_loop: &mut EventLoop<'static, Lucompositor>, state: &mut Lucompositor) -> TestClient {
+    TestClient::connect(event_loop, state, ClientState::default())
+}
+
+#[test]
+fn decoration_negotiation_follows_the_app_unless_the_setting_forbids_server_side() {
+    assert_eq!(negotiated_decoration_mode(None, false), Mode::ServerSide);
+    assert_eq!(negotiated_decoration_mode(Some(Mode::ServerSide), false), Mode::ServerSide);
+    assert_eq!(negotiated_decoration_mode(Some(Mode::ClientSide), false), Mode::ClientSide);
+    assert_eq!(negotiated_decoration_mode(None, true), Mode::ClientSide);
+    assert_eq!(negotiated_decoration_mode(Some(Mode::ServerSide), true), Mode::ClientSide);
+}
+
+#[test]
+fn wayland_app_that_asks_for_a_titlebar_gets_the_compositor_titlebar() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    let mut client = connect(&mut event_loop, &mut state);
+    client.create_toplevel(&mut event_loop, &mut state, Some(Some(ClientDecorationMode::ServerSide)));
+    assert_eq!(client.last_decoration_mode(), Some(ClientDecorationMode::ServerSide));
+}
+
+#[test]
+fn wayland_app_with_no_preference_gets_the_compositor_titlebar() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    let mut client = connect(&mut event_loop, &mut state);
+    client.create_toplevel(&mut event_loop, &mut state, Some(None));
+    assert_eq!(client.last_decoration_mode(), Some(ClientDecorationMode::ServerSide));
+}
+
+#[test]
+fn wayland_app_that_draws_its_own_titlebar_does_not_get_a_second_one() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    let mut client = connect(&mut event_loop, &mut state);
+    client.create_toplevel(&mut event_loop, &mut state, Some(Some(ClientDecorationMode::ClientSide)));
+    assert_eq!(client.last_decoration_mode(), Some(ClientDecorationMode::ClientSide));
+}
+
+#[test]
+fn disable_server_side_decorations_refuses_an_app_that_insists_on_a_compositor_titlebar() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    disable_server_side_decorations(&mut state, true);
+    let mut client = connect(&mut event_loop, &mut state);
+    client.create_toplevel(&mut event_loop, &mut state, Some(Some(ClientDecorationMode::ServerSide)));
+    assert_eq!(client.last_decoration_mode(), Some(ClientDecorationMode::ClientSide));
+}
+
+#[test]
+fn turning_on_disable_server_side_decorations_switches_open_windows_without_restarting_them() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    let mut client = connect(&mut event_loop, &mut state);
+    client.create_toplevel(&mut event_loop, &mut state, Some(Some(ClientDecorationMode::ServerSide)));
+    assert_eq!(client.last_decoration_mode(), Some(ClientDecorationMode::ServerSide));
+
+    disable_server_side_decorations(&mut state, true);
+    client.pump(&mut event_loop, &mut state);
+    assert_eq!(client.last_decoration_mode(), Some(ClientDecorationMode::ClientSide));
+}
+
+#[test]
+fn turning_the_setting_back_off_restores_compositor_titlebars_only_where_apps_wanted_them() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    disable_server_side_decorations(&mut state, true);
+
+    let mut wants_server = connect(&mut event_loop, &mut state);
+    wants_server.create_toplevel(&mut event_loop, &mut state, Some(Some(ClientDecorationMode::ServerSide)));
+    let mut wants_client = connect(&mut event_loop, &mut state);
+    wants_client.create_toplevel(&mut event_loop, &mut state, Some(Some(ClientDecorationMode::ClientSide)));
+    assert_eq!(wants_server.last_decoration_mode(), Some(ClientDecorationMode::ClientSide));
+    assert_eq!(wants_client.last_decoration_mode(), Some(ClientDecorationMode::ClientSide));
+
+    disable_server_side_decorations(&mut state, false);
+    wants_server.pump(&mut event_loop, &mut state);
+    wants_client.pump(&mut event_loop, &mut state);
+    assert_eq!(wants_server.last_decoration_mode(), Some(ClientDecorationMode::ServerSide));
+    assert_eq!(wants_client.last_decoration_mode(), Some(ClientDecorationMode::ClientSide));
+}
+
+#[test]
+fn app_without_decoration_support_never_receives_a_decoration_event() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    let mut client = connect(&mut event_loop, &mut state);
+    client.create_toplevel(&mut event_loop, &mut state, None);
+    disable_server_side_decorations(&mut state, true);
+    client.pump(&mut event_loop, &mut state);
+    assert_eq!(client.last_decoration_mode(), None);
+}
+
+#[test]
+fn new_window_receives_its_first_configure_so_the_app_can_draw() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    let mut client = connect(&mut event_loop, &mut state);
+    client.create_toplevel(&mut event_loop, &mut state, None);
+    assert!(!client.recorder.toplevel_configures.is_empty());
+}
+
+#[test]
+fn normal_apps_can_see_panel_taskbar_and_workspace_protocols() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    let client = connect(&mut event_loop, &mut state);
+    for global in PRIVILEGED_GLOBALS {
+        assert!(client.has_global(global), "{global} hidden from a normal app");
+    }
+}
+
+#[test]
+fn flatpak_apps_cannot_draw_over_the_desktop_or_spy_on_other_windows() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    let creator = connect(&mut event_loop, &mut state);
+    let sandboxed_state = ClientState {
+        security_context: Some(SecurityContext {
+            sandbox_engine: Some("org.flatpak".into()),
+            app_id: Some("org.example.Sandboxed".into()),
+            instance_id: Some("1".into()),
+            creator_client_id: creator.server_client.id(),
+        }),
+        ..ClientState::default()
+    };
+    let sandboxed = TestClient::connect(&mut event_loop, &mut state, sandboxed_state);
+    for global in PRIVILEGED_GLOBALS {
+        assert!(!sandboxed.has_global(global), "{global} visible to a sandboxed app");
+    }
+    assert!(sandboxed.has_global("xdg_wm_base"));
+    assert!(sandboxed.has_global("wl_compositor"));
+}
+
+#[test]
+fn compositor_draws_no_titlebar_on_a_window_once_server_side_decorations_are_disabled() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    let mut client = connect(&mut event_loop, &mut state);
+    let toplevel = client.create_toplevel(&mut event_loop, &mut state, Some(Some(ClientDecorationMode::ServerSide)));
+    let window = Window::new_wayland_window(server_toplevel(&state, &toplevel));
+    assert!(uses_server_side_decorations(&window));
+
+    disable_server_side_decorations(&mut state, true);
+    client.pump(&mut event_loop, &mut state);
+    toplevel.surface.commit();
+    client.pump(&mut event_loop, &mut state);
+    assert!(!uses_server_side_decorations(&window));
+}
+
+#[test]
+fn titlebars_are_cached_separately_for_each_monitor_scale() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    let mut client = connect(&mut event_loop, &mut state);
+    let toplevel = client.create_toplevel(&mut event_loop, &mut state, None);
+    let surface = server_toplevel(&state, &toplevel).wl_surface().clone();
+    let key = crate::frames::decoration::titlebar_cache_key;
+    assert_eq!(key(&surface, 1.0), key(&surface, 1.0));
+    assert_ne!(key(&surface, 1.0), key(&surface, 1.25));
+}

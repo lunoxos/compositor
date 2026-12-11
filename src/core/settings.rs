@@ -27,6 +27,17 @@ pub struct CompositorSettings {
     changed: Rc<Cell<bool>>,
     wm_settings: Option<Settings>,
     interface_settings: Option<Settings>,
+    titlebar: Rc<TitlebarSettings>,
+    drag: DragSettings,
+    disable_server_side_decorations: bool,
+    fallback_color: [f32; 4],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DragSettings {
+    pub threshold: f64,
+    pub unmaximize_on_drag: bool,
+    pub edge_snapping: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,9 +287,37 @@ impl CompositorSettings {
             changed,
             wm_settings,
             interface_settings,
+            titlebar: Rc::new(TitlebarSettings::fallback()),
+            drag: DragSettings {
+                threshold: 0.0,
+                unmaximize_on_drag: true,
+                edge_snapping: true,
+            },
+            disable_server_side_decorations: false,
+            fallback_color: [0.0, 0.0, 0.0, 1.0],
         };
         loaded.reload_keybindings();
+        loaded.refresh_cache();
         loaded
+    }
+
+    fn refresh_cache(&mut self) {
+        let titlebar = self.read_titlebar();
+        if *self.titlebar != titlebar {
+            self.titlebar = Rc::new(titlebar);
+        }
+        self.drag = DragSettings {
+            threshold: self.settings.uint("drag-threshold") as f64,
+            unmaximize_on_drag: self.settings.boolean("unmaximize-on-drag"),
+            edge_snapping: self.settings.boolean("edge-snapping"),
+        };
+        self.disable_server_side_decorations =
+            self.settings.boolean("disable-server-side-decorations");
+        self.fallback_color = parse_hex_color(&self.settings.string("fallback-color"))
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "invalid fallback-color; using black");
+                [0.0, 0.0, 0.0, 1.0]
+            });
     }
 
     fn reload_keybindings(&mut self) {
@@ -309,16 +348,15 @@ impl CompositorSettings {
         self.keybindings = Rc::new(Keybindings::build(&actions, &customs));
     }
 
-    fn reload_if_changed(&mut self) {
-        if self.changed.replace(false) {
-            self.reload_keybindings();
-        }
-    }
-
-    pub fn poll(&mut self) {
+    pub fn poll(&mut self) -> bool {
         let context = gio::glib::MainContext::default();
         while context.iteration(false) {}
-        self.reload_if_changed();
+        if !self.changed.replace(false) {
+            return false;
+        }
+        self.reload_keybindings();
+        self.refresh_cache();
+        true
     }
 
     pub(crate) fn keybindings(&self) -> Rc<Keybindings> {
@@ -349,7 +387,9 @@ impl CompositorSettings {
         let cursor_size = if local_size > 0 {
             local_size
         } else {
-            gnome.map(|settings| settings.uint("cursor-size")).unwrap_or(0)
+            gnome
+                .and_then(|settings| u32::try_from(settings.int("cursor-size")).ok())
+                .unwrap_or(0)
         };
 
         AppearanceSettings {
@@ -360,7 +400,19 @@ impl CompositorSettings {
         }
     }
 
-    pub fn titlebar(&self) -> TitlebarSettings {
+    pub fn titlebar(&self) -> Rc<TitlebarSettings> {
+        self.titlebar.clone()
+    }
+
+    pub fn drag(&self) -> DragSettings {
+        self.drag
+    }
+
+    pub fn disable_server_side_decorations(&self) -> bool {
+        self.disable_server_side_decorations
+    }
+
+    fn read_titlebar(&self) -> TitlebarSettings {
         let button_layout = self
             .wm_settings
             .as_ref()
@@ -386,12 +438,30 @@ impl CompositorSettings {
             (LIGHT_ACTIVE_COLOR, LIGHT_INACTIVE_COLOR, LIGHT_TITLE_COLOR, LIGHT_BORDER_COLOR)
         };
 
+        let position_name = self.settings.string("titlebar-title-position");
+        let title_position = TitlePosition::from_name(&position_name).unwrap_or_else(|| {
+            tracing::warn!(name = %position_name, "unknown titlebar-title-position; using center");
+            TitlePosition::Center
+        });
+        let source_name = self.settings.string("titlebar-title-source");
+        let title_source = TitleSource::from_name(&source_name).unwrap_or_else(|| {
+            tracing::warn!(name = %source_name, "unknown titlebar-title-source; using title");
+            TitleSource::Title
+        });
+        let font = resolve_titlebar_font(
+            &self.settings.string("titlebar-font"),
+            self.wm_settings
+                .as_ref()
+                .map(|s| s.string("titlebar-font").to_string())
+                .as_deref(),
+        );
+
         TitlebarSettings {
             left_buttons,
             right_buttons,
-            title_position: TitlePosition::Center,
-            title_source: TitleSource::Title,
-            font: DEFAULT_TITLE_FONT.to_string(),
+            title_position,
+            title_source,
+            font,
             active_color,
             inactive_color,
             title_color,
@@ -399,20 +469,8 @@ impl CompositorSettings {
         }
     }
 
-    pub fn drag_threshold(&self) -> u32 {
-        self.settings.uint("drag-threshold")
-    }
-
-    pub fn unmaximize_on_drag(&self) -> bool {
-        self.settings.boolean("unmaximize-on-drag")
-    }
-
     pub fn attach_modal_dialogs(&self) -> bool {
         self.settings.boolean("attach-modal-dialogs")
-    }
-
-    pub fn edge_snapping(&self) -> bool {
-        self.settings.boolean("edge-snapping")
     }
 
     pub fn allow_vt_switching(&self) -> bool {
@@ -496,11 +554,38 @@ impl CompositorSettings {
     }
 
     pub fn fallback_color(&self) -> [f32; 4] {
-        parse_hex_color(&self.settings.string("fallback-color")).unwrap_or_else(|error| {
-            tracing::warn!(%error, "invalid fallback-color; using black");
-            [0.0, 0.0, 0.0, 1.0]
-        })
+        self.fallback_color
     }
+}
+
+impl TitlebarSettings {
+    fn fallback() -> Self {
+        Self {
+            left_buttons: Vec::new(),
+            right_buttons: vec![
+                TitlebarButton::Minimize,
+                TitlebarButton::Maximize,
+                TitlebarButton::Close,
+            ],
+            title_position: TitlePosition::Center,
+            title_source: TitleSource::Title,
+            font: DEFAULT_TITLE_FONT.to_string(),
+            active_color: LIGHT_ACTIVE_COLOR,
+            inactive_color: LIGHT_INACTIVE_COLOR,
+            title_color: LIGHT_TITLE_COLOR,
+            border_color: LIGHT_BORDER_COLOR,
+        }
+    }
+}
+
+fn resolve_titlebar_font(own: &str, gnome: Option<&str>) -> String {
+    [Some(own), gnome]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|font| !font.is_empty())
+        .unwrap_or(DEFAULT_TITLE_FONT)
+        .to_string()
 }
 
 fn find_compiled_schema(
@@ -522,13 +607,13 @@ fn find_compiled_schema(
 
 fn find_schema(id: &str) -> Result<SettingsSchema, Box<dyn Error>> {
     let default_source = SettingsSchemaSource::default();
-    if let Some(schema) = default_source
-        .as_ref()
-        .and_then(|source| source.lookup(id, true))
-    {
-        return Ok(schema);
+    match find_compiled_schema(id, default_source.as_ref()) {
+        Ok(schema) => Ok(schema),
+        Err(compiled_error) => default_source
+            .as_ref()
+            .and_then(|source| source.lookup(id, true))
+            .ok_or(compiled_error),
     }
-    find_compiled_schema(id, default_source.as_ref())
 }
 
 fn strings(settings: &Settings, key: &str) -> Vec<String> {
@@ -635,6 +720,14 @@ impl CompositorSettings {
 
     pub(crate) fn set_output_scale_for_test(&self, scale: f64) {
         self.settings.set_double("output-scale", scale).unwrap();
+    }
+
+    pub(crate) fn set_boolean_for_test(&self, key: &str, value: bool) {
+        self.settings.set_boolean(key, value).unwrap();
+    }
+
+    pub(crate) fn set_uint_for_test(&self, key: &str, value: u32) {
+        self.settings.set_uint(key, value).unwrap();
     }
 }
 

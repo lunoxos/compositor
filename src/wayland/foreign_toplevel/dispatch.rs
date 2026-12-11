@@ -34,6 +34,10 @@ where
             .foreign_toplevel_state()
             .bind_manager::<D>(client, manager);
     }
+
+    fn can_view(&self, client: &Client) -> bool {
+        crate::compositor::state::client_is_unsandboxed(client)
+    }
 }
 
 impl<D: ForeignToplevelManagementHandler> Dispatch2<ZwlrForeignToplevelManagerV1, D>

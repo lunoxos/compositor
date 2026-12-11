@@ -1,13 +1,16 @@
-use std::time::Duration;
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use smithay::{
     backend::{
-        renderer::damage::OutputDamageTracker,
-        winit::{self, WinitEvent},
+        renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
+        winit::{self, WinitEvent, WinitGraphicsBackend},
     },
     desktop::layer_map_for_output,
     output::{Mode, Output, PhysicalProperties, Subpixel},
-    reexports::calloop::EventLoop,
+    reexports::calloop::{
+        EventLoop,
+        timer::{TimeoutAction, Timer},
+    },
     utils::Transform,
 };
 
@@ -21,15 +24,39 @@ use crate::{
     },
 };
 
+const DEFAULT_REFRESH_MHZ: i32 = 60_000;
+
+struct WinitRuntime {
+    backend: WinitGraphicsBackend<GlesRenderer>,
+    output: Output,
+    damage_tracker: OutputDamageTracker,
+}
+
+pub fn frame_interval(refresh_mhz: i32) -> Duration {
+    let refresh = if refresh_mhz > 0 { refresh_mhz } else { DEFAULT_REFRESH_MHZ };
+    Duration::from_secs_f64(1_000.0 / refresh as f64)
+}
+
+fn host_refresh_mhz(backend: &WinitGraphicsBackend<GlesRenderer>) -> i32 {
+    backend
+        .window()
+        .current_monitor()
+        .and_then(|monitor| monitor.current_video_mode())
+        .and_then(|mode| mode.refresh_rate_millihertz())
+        .and_then(|refresh| i32::try_from(refresh.get()).ok())
+        .filter(|refresh| *refresh > 0)
+        .unwrap_or(DEFAULT_REFRESH_MHZ)
+}
+
 pub fn init_winit(
     event_loop: &mut EventLoop<Lucompositor>,
     state: &mut Lucompositor,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (mut backend, winit) = winit::init()?;
+    let (backend, winit) = winit::init()?;
 
     let mode = Mode {
         size: backend.window_size(),
-        refresh: 60_000,
+        refresh: host_refresh_mhz(&backend),
     };
 
     let output = Output::new(
@@ -53,21 +80,28 @@ pub fn init_winit(
     output.set_preferred(mode);
 
     state.attach_output(&output);
-    let fallback_color = state.settings.fallback_color();
 
-    let mut damage_tracker = OutputDamageTracker::from_output(&output);
+    let damage_tracker = OutputDamageTracker::from_output(&output);
+    let runtime = Rc::new(RefCell::new(WinitRuntime {
+        backend,
+        output,
+        damage_tracker,
+    }));
 
+    let event_runtime = runtime.clone();
     event_loop.handle().insert_source(winit, move |event, _, state| {
         match event {
             WinitEvent::Resized { size, .. } => {
                 if size.w <= 0 || size.h <= 0 {
                     return;
                 }
-
+                let runtime = event_runtime.borrow();
+                let output = runtime.output.clone();
                 let mode = Mode {
                     size,
-                    refresh: 60_000,
+                    refresh: host_refresh_mhz(&runtime.backend),
                 };
+                drop(runtime);
                 state.attach_output(&output);
                 output.change_current_state(Some(mode), None, None, None);
                 output.set_preferred(mode);
@@ -81,74 +115,7 @@ pub fn init_winit(
                 state.resize_maximized_windows_for_output(&output);
             }
             WinitEvent::Input(event) => state.process_input_event(event),
-            WinitEvent::Redraw => {
-                let Some(output_geometry) = state.space.output_geometry(&output) else {
-                    tracing::warn!("Winit output is not mapped in the compositor space");
-                    return;
-                };
-                let fullscreen_space = state.fullscreen_space_for_output(&output);
-                let clear_color = frame_clear_color(fullscreen_space.is_some(), fallback_color);
-                let damage = {
-                    let (renderer, mut framebuffer) = match backend.bind() {
-                        Ok(bound) => bound,
-                        Err(error) => {
-                            tracing::warn!(?error, "failed to bind winit backend");
-                            return;
-                        }
-                    };
-                    let cursor_elements = if let Some(pointer) = state.seat.get_pointer() {
-                        match render_cursor_elements(
-                            renderer,
-                            &mut state.cursor_manager,
-                            &state.cursor_status,
-                            pointer.current_location() - output_geometry.loc.to_f64(),
-                            output.current_scale().fractional_scale(),
-                        ) {
-                            Ok(elements) => elements,
-                            Err(error) => {
-                                tracing::warn!(?error, "failed to render cursor");
-                                Vec::new()
-                            }
-                        }
-                    } else {
-                        Vec::new()
-                    };
-                    let mut render_elements: Vec<SceneElement> = cursor_elements
-                        .into_iter()
-                        .map(SceneElement::from)
-                        .collect();
-                    match scene_elements(state, renderer, &output, fullscreen_space.as_ref()) {
-                        Some(scene) => render_elements.extend(scene),
-                        None => {
-                            tracing::warn!("failed to collect winit render elements");
-                            return;
-                        }
-                    }
-                    match damage_tracker.render_output(
-                        renderer,
-                        &mut framebuffer,
-                        0,
-                        &render_elements,
-                        clear_color,
-                    ) {
-                        Ok(result) => result.damage.cloned(),
-                        Err(error) => {
-                            tracing::warn!(?error, "failed to render winit frame");
-                            return;
-                        }
-                    }
-                };
-                if let Some(damage) = damage.as_deref() {
-                    if let Err(error) = backend.submit(Some(damage)) {
-                        tracing::warn!(?error, "failed to submit winit frame");
-                    }
-                }
-
-                send_frame_callbacks(state, &output, Some(Duration::ZERO));
-                let _ = state.display_handle.flush_clients();
-
-                backend.window().request_redraw();
-            }
+            WinitEvent::Redraw => render_winit_frame(&mut event_runtime.borrow_mut(), state),
             WinitEvent::CloseRequested => {
                 state.loop_signal.stop();
             }
@@ -156,5 +123,89 @@ pub fn init_winit(
         };
     })?;
 
+    let first_interval = frame_interval(runtime.borrow().output.current_mode().map_or(0, |m| m.refresh));
+    event_loop
+        .handle()
+        .insert_source(Timer::from_duration(first_interval), move |_, _, state| {
+            let mut runtime = runtime.borrow_mut();
+            render_winit_frame(&mut runtime, state);
+            let refresh = runtime.output.current_mode().map_or(0, |mode| mode.refresh);
+            TimeoutAction::ToDuration(frame_interval(refresh))
+        })?;
+
     Ok(())
+}
+
+fn render_winit_frame(runtime: &mut WinitRuntime, state: &mut Lucompositor) {
+    let WinitRuntime {
+        backend,
+        output,
+        damage_tracker,
+    } = runtime;
+    let Some(output_geometry) = state.space.output_geometry(output) else {
+        tracing::warn!("Winit output is not mapped in the compositor space");
+        return;
+    };
+    let fullscreen_space = state.fullscreen_space_for_output(output);
+    let clear_color = frame_clear_color(fullscreen_space.is_some(), state.settings.fallback_color());
+    let damage = {
+        let (renderer, mut framebuffer) = match backend.bind() {
+            Ok(bound) => bound,
+            Err(error) => {
+                tracing::warn!(?error, "failed to bind winit backend");
+                return;
+            }
+        };
+        let cursor_elements = if let Some(pointer) = state.seat.get_pointer() {
+            match render_cursor_elements(
+                renderer,
+                &mut state.cursor_manager,
+                &state.cursor_status,
+                pointer.current_location() - output_geometry.loc.to_f64(),
+                output.current_scale().fractional_scale(),
+            ) {
+                Ok(elements) => elements,
+                Err(error) => {
+                    tracing::warn!(?error, "failed to render cursor");
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let mut render_elements: Vec<SceneElement> = cursor_elements
+            .into_iter()
+            .map(SceneElement::from)
+            .collect();
+        match scene_elements(state, renderer, output, fullscreen_space.as_ref()) {
+            Some(scene) => render_elements.extend(scene),
+            None => {
+                tracing::warn!("failed to collect winit render elements");
+                return;
+            }
+        }
+        match damage_tracker.render_output(
+            renderer,
+            &mut framebuffer,
+            0,
+            &render_elements,
+            clear_color,
+        ) {
+            Ok(result) => result.damage.cloned(),
+            Err(error) => {
+                tracing::warn!(?error, "failed to render winit frame");
+                return;
+            }
+        }
+    };
+    if let Some(damage) = damage.as_deref()
+        && let Err(error) = backend.submit(Some(damage))
+    {
+        tracing::warn!(?error, "failed to submit winit frame");
+    }
+
+    send_frame_callbacks(state, output, Some(Duration::ZERO));
+    if let Err(error) = state.display_handle.flush_clients() {
+        tracing::warn!(?error, "failed to flush Wayland clients");
+    }
 }

@@ -41,13 +41,13 @@
     <key name="workspaces-enabled" type="b">
       <default>true</default>
       <summary>Enable workspaces</summary>
-      <description>When disabled, all windows share a single desktop: workspace switching shortcuts are ignored and the taskbar hides its workspace switcher. The setting is announced when a client connects, so restart the shell after changing it.</description>
+      <description>When disabled, all windows share a single desktop: workspace switching shortcuts are ignored and the taskbar hides its workspace switcher.</description>
     </key>
     <key name="workspace-count" type="u">
       <default>1</default>
       <range min="1" max="9"/>
       <summary>Number of workspaces</summary>
-      <description>How many workspaces the compositor creates and announces to the taskbar. The most recent value is announced when a client connects, so restart the shell after changing it.</description>
+      <description>How many workspaces the compositor creates and announces to the taskbar.</description>
     </key>
     <key name="xkb-layout" type="s">
       <default>''</default>
@@ -162,6 +162,36 @@
       <default>1.0</default>
       <range min="0.5" max="4.0"/>
       <summary>Output scale factor</summary>
+    </key>
+    <key name="disable-server-side-decorations" type="b">
+      <default>false</default>
+      <summary>Disable server-side decorations</summary>
+      <description>When enabled, the compositor never draws titlebars or borders. Every request for server-side decorations is refused, so applications draw their own client-side decorations, or have no titlebar at all if they cannot.</description>
+    </key>
+    <key name="titlebar-title-position" type="s">
+      <choices>
+        <choice value='left'/>
+        <choice value='center'/>
+        <choice value='right'/>
+        <choice value='hidden'/>
+      </choices>
+      <default>'center'</default>
+      <summary>Where the window title is drawn in server-side titlebars</summary>
+    </key>
+    <key name="titlebar-title-source" type="s">
+      <choices>
+        <choice value='title'/>
+        <choice value='app-name'/>
+        <choice value='both'/>
+      </choices>
+      <default>'title'</default>
+      <summary>What text server-side titlebars show</summary>
+      <description>'title' shows the window title, 'app-name' shows the application id, 'both' shows both.</description>
+    </key>
+    <key name="titlebar-font" type="s">
+      <default>''</default>
+      <summary>Font of server-side titlebars</summary>
+      <description>A Pango font description such as 'Cantarell Bold 11'. Empty uses org.gnome.desktop.wm.preferences titlebar-font, then 'Sans 10'.</description>
     </key>
   </schema>
 </schemalist>

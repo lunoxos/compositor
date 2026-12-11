@@ -1,5 +1,3 @@
-#![allow(irrefutable_let_patterns)]
-
 mod backends;
 mod compositor;
 mod core;
@@ -19,7 +17,6 @@ pub use compositor::Lucompositor;
 
 use backends::{Backend, select_backend};
 use compositor::{spawn, switcher};
-use wayland::clipboard;
 
 const SETTINGS_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -28,24 +25,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let backend = select_backend()?;
 
-    let mut event_loop: EventLoop<Lucompositor> = EventLoop::try_new()?;
+    let mut event_loop: EventLoop<'static, Lucompositor> = EventLoop::try_new()?;
 
     let display: Display<Lucompositor> = Display::new()?;
 
     let mut state = Lucompositor::new(&mut event_loop, display)?;
-    Lucompositor::apply_appearance_environment(&state.applied_appearance);
-    clipboard::install(&mut event_loop)?;
-    switcher::install(&mut event_loop, &mut state)?;
+    switcher::install(&mut state)?;
 
     event_loop.handle().insert_source(
         Timer::from_duration(SETTINGS_POLL_INTERVAL),
         |_, _, state| {
-            state.settings.poll();
-            state.reconcile_workspace_count();
-            state.sync_keyboard_settings();
-            state.sync_pointer_settings();
-            state.sync_appearance();
-            state.sync_output_scale();
+            if state.settings.poll() {
+                state.apply_settings_changes();
+            }
             TimeoutAction::ToDuration(SETTINGS_POLL_INTERVAL)
         },
     )?;
@@ -62,20 +54,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    unsafe { std::env::set_var("WAYLAND_DISPLAY", &state.socket_name) };
-
     let loop_handle = event_loop.handle();
     if let Err(error) = state.start_xwayland(&loop_handle) {
         tracing::warn!(?error, "failed to start Xwayland");
     }
 
     if owns_session {
-        spawn::import_session_environment();
+        state.import_session_environment();
     }
 
-    spawn_initial_client();
+    match spawn::parse_initial_command(env::args_os().skip(1)) {
+        Some(argv) => state.spawn_argv(&argv),
+        None => state.spawn_terminal(),
+    }
 
-    event_loop.run(None, &mut state, move |_| {
+    event_loop.run(None, &mut state, |state| {
+        state.sync_x11_window_positions();
     })?;
 
     drop(state);
@@ -89,20 +83,5 @@ fn init_logging() {
         tracing_subscriber::fmt().with_env_filter(env_filter).init();
     } else {
         tracing_subscriber::fmt().init();
-    }
-}
-
-fn spawn_initial_client() {
-    let mut args = env::args().skip(1);
-    let flag = args.next();
-    let arg = args.next();
-
-    match (flag.as_deref(), arg) {
-        (Some("-c") | Some("--command"), Some(command)) => {
-            spawn::spawn_command(&command);
-        }
-        _ => {
-            spawn::spawn_terminal();
-        }
     }
 }

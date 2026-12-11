@@ -1,36 +1,102 @@
+use std::cell::Cell;
+
 use smithay::{
     reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
-    wayland::shell::xdg::{ToplevelSurface, decoration::XdgDecorationHandler},
+    wayland::{
+        compositor::with_states,
+        shell::xdg::{ToplevelSurface, decoration::XdgDecorationHandler},
+    },
 };
 
 use crate::compositor::Lucompositor;
 
-impl XdgDecorationHandler for Lucompositor {
-    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
-        toplevel.with_pending_state(|state| {
-            state.decoration_mode = Some(Mode::ServerSide);
-        });
-        toplevel.send_configure();
+pub fn negotiated_decoration_mode(requested: Option<Mode>, disable_server_side: bool) -> Mode {
+    if disable_server_side {
+        return Mode::ClientSide;
     }
+    requested.unwrap_or(Mode::ServerSide)
+}
 
-    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: Mode) {
+struct RequestedDecoration(Cell<Option<Mode>>);
+
+fn remember_request(toplevel: &ToplevelSurface, requested: Option<Mode>) {
+    with_states(toplevel.wl_surface(), |states| {
+        states
+            .data_map
+            .insert_if_missing(|| RequestedDecoration(Cell::new(None)));
+        if let Some(stored) = states.data_map.get::<RequestedDecoration>() {
+            stored.0.set(requested);
+        }
+    });
+}
+
+fn remembered_request(toplevel: &ToplevelSurface) -> Option<Mode> {
+    with_states(toplevel.wl_surface(), |states| {
+        states
+            .data_map
+            .get::<RequestedDecoration>()
+            .and_then(|stored| stored.0.get())
+    })
+}
+
+impl Lucompositor {
+    fn configure_decoration(&self, toplevel: &ToplevelSurface, requested: Option<Mode>) {
+        let mode =
+            negotiated_decoration_mode(requested, self.settings.disable_server_side_decorations());
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(mode);
         });
-        toplevel.send_configure();
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
+    }
+
+    pub(crate) fn sync_decoration_mode(&mut self) {
+        let disable = self.settings.disable_server_side_decorations();
+        if disable == self.applied_disable_server_side_decorations {
+            return;
+        }
+        self.applied_disable_server_side_decorations = disable;
+        tracing::info!(disable, "server-side decoration setting changed");
+        let toplevels: Vec<ToplevelSurface> = self.xdg_shell_state.toplevel_surfaces().to_vec();
+        for toplevel in toplevels {
+            let mut current = None;
+            toplevel.with_pending_state(|state| current = state.decoration_mode);
+            if current.is_none() {
+                continue;
+            }
+            self.configure_decoration(&toplevel, remembered_request(&toplevel));
+        }
+        self.decorations.clear();
+        let windows: Vec<_> = self.space.elements().cloned().collect();
+        for window in windows {
+            self.reapply_snap_geometry_for_window(&window);
+        }
+    }
+}
+
+impl XdgDecorationHandler for Lucompositor {
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        remember_request(&toplevel, None);
+        self.configure_decoration(&toplevel, None);
+    }
+
+    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: Mode) {
+        remember_request(&toplevel, Some(mode));
+        self.configure_decoration(&toplevel, Some(mode));
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
-        toplevel.with_pending_state(|state| {
-            state.decoration_mode = Some(Mode::ClientSide);
-        });
-        toplevel.send_configure();
+        remember_request(&toplevel, None);
+        self.configure_decoration(&toplevel, None);
     }
 
     fn decoration_destroyed(&mut self, toplevel: ToplevelSurface) {
         toplevel.with_pending_state(|state| {
-            state.decoration_mode = Some(Mode::ClientSide);
+            state.decoration_mode = None;
         });
-        toplevel.send_configure();
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
     }
 }

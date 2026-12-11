@@ -9,7 +9,7 @@ pub mod xdg_activation;
 pub mod xwayland;
 pub mod xdg_shell;
 
-use std::os::fd::OwnedFd;
+use std::{os::fd::OwnedFd, sync::Arc};
 
 use smithay::{
     input::{
@@ -22,6 +22,9 @@ use smithay::{
     wayland::{
         output::OutputHandler,
         pointer_constraints::PointerConstraintsHandler,
+        security_context::{
+            SecurityContext, SecurityContextHandler, SecurityContextListenerSource,
+        },
         selection::{
             SelectionHandler, SelectionSource, SelectionTarget,
             data_device::{
@@ -35,8 +38,8 @@ use smithay::{
 };
 
 use crate::{
-    compositor::Lucompositor,
-    wayland::clipboard::{ClipboardData, preferred_clipboard_mime, serve_selection},
+    compositor::{ClientState, Lucompositor},
+    wayland::clipboard::ClipboardData,
 };
 
 impl SeatHandler for Lucompositor {
@@ -60,6 +63,7 @@ impl SeatHandler for Lucompositor {
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        self.restore_clipboard_if_orphaned();
         let dh = &self.display_handle;
         let client = focused.and_then(|s| dh.get_client(s.id()).ok());
         set_data_device_focus(dh, seat, client.clone());
@@ -81,22 +85,9 @@ impl SelectionHandler for Lucompositor {
         if ty != SelectionTarget::Clipboard {
             return;
         }
-
-        self.clipboard_capture = None;
-        let mime_types = source
-            .as_ref()
-            .map(|source| source.mime_types())
-            .unwrap_or_default();
-        self.pending_clipboard_mime = preferred_clipboard_mime(&mime_types);
-
-        if self.pending_clipboard_mime.is_none() && source.is_some() {
-            tracing::warn!("clipboard source offers no usable MIME type");
-        }
-        tracing::info!(
-            selection = ?ty,
-            mime_types = ?mime_types,
-            "Wayland client changed selection"
-        );
+        let mime_types = source.as_ref().map(|source| source.mime_types());
+        tracing::debug!(?mime_types, "Wayland client changed the clipboard");
+        self.clipboard_selection_changed(mime_types);
     }
 
     fn send_selection(
@@ -112,7 +103,7 @@ impl SelectionHandler for Lucompositor {
             return;
         }
 
-        serve_selection(mime_type, fd, data);
+        self.serve_clipboard(mime_type, fd, data);
     }
 }
 
@@ -161,4 +152,34 @@ impl WaylandDndGrabHandler for Lucompositor {
 
 impl OutputHandler for Lucompositor {}
 
+impl SecurityContextHandler for Lucompositor {
+    fn context_created(&mut self, source: SecurityContextListenerSource, context: SecurityContext) {
+        tracing::info!(
+            sandbox = ?context.sandbox_engine,
+            app_id = ?context.app_id,
+            "sandboxed client socket created"
+        );
+        let result = self.handle.insert_source(source, move |stream, _, state| {
+            let client_state = ClientState {
+                security_context: Some(context.clone()),
+                disconnect_ping: Some(state.client_disconnect_ping.clone()),
+                ..ClientState::default()
+            };
+            if let Err(error) = state
+                .display_handle
+                .insert_client(stream, Arc::new(client_state))
+            {
+                tracing::warn!(?error, "failed to accept sandboxed Wayland client");
+            }
+        });
+        if let Err(error) = result {
+            tracing::warn!(error = %error.error, "failed to listen on sandboxed client socket");
+        }
+    }
+}
+
 smithay::delegate_dispatch2!(Lucompositor);
+
+#[cfg(test)]
+#[path = "../../tests/protocols.rs"]
+mod tests;

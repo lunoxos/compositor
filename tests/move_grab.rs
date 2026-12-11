@@ -2,7 +2,7 @@ use super::{EdgeResistance, EdgeSnap, clamp_window_drag};
 use smithay::utils::{Point, Rectangle, Size};
 
 #[test]
-fn stops_at_edge_until_drag_threshold_is_met_then_breaks_free() {
+fn dragged_window_sticks_to_the_screen_edge_until_pushed_past_the_threshold() {
     let area = Rectangle::new((0, 48).into(), (1280, 672).into());
     let win_size = Size::from((500, 400));
     let mut resistance = EdgeResistance::default();
@@ -63,7 +63,7 @@ fn stops_at_edge_until_drag_threshold_is_met_then_breaks_free() {
 }
 
 #[test]
-fn stops_at_top_and_right_edges_and_resists_bottom_edge() {
+fn dragged_window_stops_at_the_top_and_right_edges_but_can_hang_off_the_bottom() {
     let area = Rectangle::new((0, 48).into(), (1280, 672).into());
     let win_size = Size::from((500, 400));
     let mut resistance = EdgeResistance::default();
@@ -103,7 +103,7 @@ fn stops_at_top_and_right_edges_and_resists_bottom_edge() {
 }
 
 #[test]
-fn unmaximizing_horizontally_at_top_edge_does_not_prime_top_snap() {
+fn dragging_a_maximized_window_sideways_does_not_immediately_remaximize_it() {
     let area = Rectangle::new((0, 48).into(), (1280, 672).into());
     let win_size = Size::from((500, 400));
     let mut resistance = EdgeResistance::default();

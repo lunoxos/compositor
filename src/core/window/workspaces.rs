@@ -2,7 +2,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::compositor::Lucompositor;
 
-use super::types::MinimizedWindow;
+use super::{kind::managed_surface, types::MinimizedWindow};
 
 impl Lucompositor {
     pub(crate) fn workspace_count(&self) -> usize {
@@ -17,12 +17,26 @@ impl Lucompositor {
             if self.active_workspace != 0 || !self.hidden_workspace_windows.is_empty() {
                 self.switch_workspace_inner(0, true);
             }
-            return;
+        } else {
+            let count = self.workspace_count();
+            for workspace in self.window_workspaces.values_mut() {
+                if *workspace >= count {
+                    *workspace = count - 1;
+                }
+            }
+            if self.active_workspace >= count {
+                self.switch_workspace(count - 1);
+            } else if self
+                .hidden_workspace_windows
+                .keys()
+                .any(|surface| self.window_workspace(surface) == self.active_workspace)
+            {
+                self.switch_workspace_inner(self.active_workspace, true);
+            }
         }
-        let count = self.workspace_count();
-        if self.active_workspace >= count {
-            self.switch_workspace(count - 1);
-        }
+        let total = crate::wayland::workspace::WorkspaceHandler::workspace_total(self);
+        self.workspace_state
+            .notify_count::<Self>(total, self.active_workspace);
     }
 
     pub(crate) fn step_workspace(&mut self, delta: isize) {
@@ -43,7 +57,7 @@ impl Lucompositor {
 
         let active_windows: Vec<_> = self.space.elements().cloned().collect();
         for window in active_windows {
-            let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone()) else {
+            let Some(surface) = managed_surface(&window) else {
                 continue;
             };
             let location = self.space.element_location(&window).unwrap_or_default();
@@ -105,9 +119,7 @@ impl Lucompositor {
             let root = self.root_parent_window(&window);
             let mut list = vec![root.clone()];
             list.extend(self.attached_descendants(&root));
-            list.into_iter()
-                .filter_map(|w| w.toplevel().map(|t| t.wl_surface().clone()))
-                .collect::<Vec<_>>()
+            list.iter().filter_map(managed_surface).collect::<Vec<_>>()
         } else {
             vec![wl_surface.clone()]
         };

@@ -1,29 +1,26 @@
 use std::{
     env, fs,
     io::{self, Read, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    net::Shutdown,
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
     path::PathBuf,
-    time::Duration,
 };
 
-use smithay::{
-    reexports::{
-        calloop::{
-            EventLoop, Interest, Mode, PostAction,
-            generic::Generic,
-            timer::{TimeoutAction, Timer},
-        },
-        wayland_server::protocol::wl_surface::WlSurface,
-    },
+use smithay::reexports::{
+    calloop::{Interest, Mode, PostAction, generic::Generic},
+    rustix::{net::sockopt::socket_peercred, process::getuid},
+    wayland_server::protocol::wl_surface::WlSurface,
 };
 
 use crate::{
     compositor::Lucompositor,
-    core::keybindings::Shortcut,
-    wayland::xdg_shell::toplevel_metadata,
+    core::{keybindings::Shortcut, window::window_metadata},
 };
 
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
+pub const MAX_SWITCHER_LINE: usize = 4096;
 
 #[derive(Clone)]
 pub struct SwitcherEntry {
@@ -41,10 +38,16 @@ pub struct SwitcherSession {
     pub hold_alt: bool,
 }
 
+struct SwitcherClient {
+    writer: UnixStream,
+    id: u64,
+}
+
 #[derive(Default)]
 pub struct SwitcherState {
     pub session: Option<SwitcherSession>,
-    client: Option<UnixStream>,
+    client: Option<SwitcherClient>,
+    next_client_id: u64,
     read_buffer: Vec<u8>,
     socket_path: Option<PathBuf>,
 }
@@ -57,36 +60,65 @@ impl Drop for SwitcherState {
     }
 }
 
-pub(crate) fn install(
-    event_loop: &mut EventLoop<Lucompositor>,
-    state: &mut Lucompositor,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let socket_path = switcher_socket_path(&state.socket_name.to_string_lossy());
-    if let Some(parent) = socket_path.parent() {
-        let _ = fs::create_dir_all(parent);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitcherCommand {
+    Select(usize),
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineTooLong;
+
+pub fn drain_switcher_commands(
+    buffer: &mut Vec<u8>,
+) -> Result<Vec<SwitcherCommand>, LineTooLong> {
+    let mut commands = Vec::new();
+    while let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
+        let line_bytes: Vec<u8> = buffer.drain(..=newline).collect();
+        let line = String::from_utf8_lossy(&line_bytes[..line_bytes.len() - 1]);
+        let trimmed = line.trim();
+        if let Some(index_text) = trimmed.strip_prefix("SELECT ") {
+            if let Ok(index) = index_text.trim().parse::<usize>() {
+                commands.push(SwitcherCommand::Select(index));
+            }
+        } else if trimmed == "CANCEL" {
+            commands.push(SwitcherCommand::Cancel);
+        }
     }
+    if buffer.len() > MAX_SWITCHER_LINE {
+        buffer.clear();
+        return Err(LineTooLong);
+    }
+    Ok(commands)
+}
+
+pub fn encode_switcher_show(selected: usize, entries: &[SwitcherEntry]) -> String {
+    let mut payload = format!("SHOW {selected}\n");
+    for entry in entries {
+        let minimized = usize::from(entry.minimized);
+        let app_id = sanitize_field(&entry.app_id);
+        let title = sanitize_field(&entry.title);
+        payload.push_str(&format!("ITEM {minimized}\t{app_id}\t{title}\n"));
+    }
+    payload.push_str("END\n");
+    payload
+}
+
+pub(crate) fn install(state: &mut Lucompositor) -> Result<(), Box<dyn std::error::Error>> {
+    let socket_path = switcher_socket_path(&state.socket_name.to_string_lossy())?;
     let _ = fs::remove_file(&socket_path);
 
     let listener = UnixListener::bind(&socket_path)?;
+    fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     state.switcher.socket_path = Some(socket_path);
 
-    event_loop.handle().insert_source(
+    state.handle.insert_source(
         Generic::new(listener, Interest::READ, Mode::Level),
         |_, listener, state| {
             loop {
                 match listener.accept() {
-                    Ok((stream, _)) => {
-                        if let Err(error) = stream.set_nonblocking(true) {
-                            tracing::warn!(?error, "failed to configure switcher socket");
-                            continue;
-                        }
-                        state.switcher.client = Some(stream);
-                        state.switcher.read_buffer.clear();
-                        if state.switcher.session.is_some() {
-                            state.send_switcher_show();
-                        }
-                    }
+                    Ok((stream, _)) => state.accept_switcher_client(stream),
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                     Err(error) => {
                         tracing::warn!(?error, "failed to accept switcher client");
@@ -98,30 +130,157 @@ pub(crate) fn install(
         },
     )?;
 
-    event_loop.handle().insert_source(
-        Timer::from_duration(POLL_INTERVAL),
-        |_, _, state| {
-            state.poll_switcher_client();
-            TimeoutAction::ToDuration(POLL_INTERVAL)
-        },
-    )?;
-
     Ok(())
 }
 
-fn switcher_socket_path(wayland_display: &str) -> PathBuf {
+fn switcher_socket_path(wayland_display: &str) -> io::Result<PathBuf> {
     let dir = env::var_os("XDG_RUNTIME_DIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(env::temp_dir);
-    dir.join(format!("{wayland_display}.switcher.sock"))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "XDG_RUNTIME_DIR is not set; refusing to create the switcher socket elsewhere",
+            )
+        })?;
+    Ok(dir.join(format!("{wayland_display}.switcher.sock")))
 }
 
 fn sanitize_field(value: &str) -> String {
     value.replace(['\t', '\r', '\n'], " ")
 }
 
+pub(crate) fn peer_is_same_user(stream: &UnixStream) -> bool {
+    match socket_peercred(stream) {
+        Ok(credentials) => credentials.uid.as_raw() == getuid().as_raw(),
+        Err(error) => {
+            tracing::warn!(%error, "could not read switcher client credentials");
+            false
+        }
+    }
+}
+
 impl Lucompositor {
+    fn accept_switcher_client(&mut self, stream: UnixStream) {
+        if !peer_is_same_user(&stream) {
+            tracing::warn!("rejecting switcher client owned by another user");
+            return;
+        }
+        if self.switcher.client.is_some() {
+            tracing::warn!("rejecting second switcher client while one is connected");
+            return;
+        }
+        if let Err(error) = stream.set_nonblocking(true) {
+            tracing::warn!(?error, "failed to configure switcher socket");
+            return;
+        }
+        let writer = match stream.try_clone() {
+            Ok(writer) => writer,
+            Err(error) => {
+                tracing::warn!(?error, "failed to clone switcher socket");
+                return;
+            }
+        };
+        let id = self.switcher.next_client_id;
+        self.switcher.next_client_id += 1;
+        let source = Generic::new(stream, Interest::READ, Mode::Level);
+        if let Err(error) = self.handle.insert_source(source, move |_, stream, state| {
+            let reader: &UnixStream = stream;
+            Ok(state.read_switcher_client(reader, id))
+        }) {
+            tracing::warn!(error = %error.error, "failed to watch switcher client");
+            return;
+        }
+        self.switcher.read_buffer.clear();
+        self.switcher.client = Some(SwitcherClient { writer, id });
+        if self.switcher.session.is_some() {
+            self.send_switcher_show();
+        }
+    }
+
+    fn disconnect_switcher_client(&mut self) {
+        if let Some(client) = self.switcher.client.take() {
+            let _ = client.writer.shutdown(Shutdown::Both);
+        }
+        self.switcher.read_buffer.clear();
+    }
+
+    fn forget_switcher_client(&mut self, id: u64) -> PostAction {
+        if self.switcher.client.as_ref().is_some_and(|client| client.id == id) {
+            self.switcher.client = None;
+            self.switcher.read_buffer.clear();
+        }
+        PostAction::Remove
+    }
+
+    fn read_switcher_client(&mut self, mut reader: &UnixStream, id: u64) -> PostAction {
+        if self.switcher.client.as_ref().is_none_or(|client| client.id != id) {
+            return PostAction::Remove;
+        }
+        let mut chunk = [0_u8; 1024];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => return self.forget_switcher_client(id),
+                Ok(read) => {
+                    self.switcher.read_buffer.extend_from_slice(&chunk[..read]);
+                    if self.switcher.read_buffer.len() > MAX_SWITCHER_LINE * 4 {
+                        break;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    tracing::debug!(?error, "failed reading from switcher client");
+                    return self.forget_switcher_client(id);
+                }
+            }
+        }
+
+        let commands = match drain_switcher_commands(&mut self.switcher.read_buffer) {
+            Ok(commands) => commands,
+            Err(LineTooLong) => {
+                tracing::warn!("switcher client sent an oversized line; disconnecting it");
+                return self.forget_switcher_client(id);
+            }
+        };
+        for command in commands {
+            match command {
+                SwitcherCommand::Select(index) => {
+                    if let Some(session) = self.switcher.session.as_mut()
+                        && index < session.entries.len()
+                    {
+                        session.selected = index;
+                    }
+                    self.commit_window_switcher();
+                }
+                SwitcherCommand::Cancel => self.cancel_window_switcher(),
+            }
+        }
+        PostAction::Continue
+    }
+
+    pub(crate) fn switcher_refresh_titles(&mut self) {
+        let Some(session) = self.switcher.session.as_ref() else {
+            return;
+        };
+        let updated: Vec<(String, String)> = session
+            .entries
+            .iter()
+            .map(|entry| {
+                self.window_for_any_surface(&entry.surface)
+                    .map(|window| window_metadata(&window))
+                    .unwrap_or_else(|| (entry.title.clone(), entry.app_id.clone()))
+            })
+            .collect();
+        if let Some(session) = self.switcher.session.as_mut() {
+            for (entry, (title, app_id)) in session.entries.iter_mut().zip(updated) {
+                entry.title = title;
+                entry.app_id = app_id;
+            }
+        }
+        self.send_switcher_show();
+    }
+
     pub(crate) fn is_window_switcher_open(&self) -> bool {
         self.switcher.session.is_some()
     }
@@ -248,7 +407,7 @@ impl Lucompositor {
             }
         }
         for window in self.space.elements().rev() {
-            if let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone())
+            if let Some(surface) = crate::core::window::managed_surface(window)
                 && !surfaces.contains(&surface)
             {
                 surfaces.push(surface);
@@ -264,7 +423,10 @@ impl Lucompositor {
         surfaces
             .into_iter()
             .map(|surface| {
-                let (title, app_id) = toplevel_metadata(&surface).unwrap_or_default();
+                let (title, app_id) = self
+                    .window_for_any_surface(&surface)
+                    .map(|window| window_metadata(&window))
+                    .unwrap_or_default();
                 let minimized = self.minimized_windows.contains_key(&surface);
                 SwitcherEntry {
                     surface,
@@ -280,82 +442,21 @@ impl Lucompositor {
         let Some(session) = self.switcher.session.as_ref() else {
             return;
         };
-        let mut payload = format!("SHOW {}\n", session.selected);
-        for entry in &session.entries {
-            let minimized = usize::from(entry.minimized);
-            let app_id = sanitize_field(&entry.app_id);
-            let title = sanitize_field(&entry.title);
-            payload.push_str(&format!("ITEM {minimized}\t{app_id}\t{title}\n"));
-        }
-        payload.push_str("END\n");
+        let payload = encode_switcher_show(session.selected, &session.entries);
         self.send_switcher_message(&payload);
     }
 
     fn send_switcher_message(&mut self, message: &str) {
-        let Some(stream) = self.switcher.client.as_mut() else {
+        let Some(client) = self.switcher.client.as_mut() else {
             return;
         };
-        if let Err(error) = stream.write_all(message.as_bytes())
-            && error.kind() != io::ErrorKind::WouldBlock
-        {
-            tracing::debug!(?error, "switcher client disconnected");
-            self.switcher.client = None;
-            self.switcher.read_buffer.clear();
-        }
-    }
-
-    fn poll_switcher_client(&mut self) {
-        let mut disconnected = false;
-        let mut buffer = [0_u8; 1024];
-        if let Some(stream) = self.switcher.client.as_mut() {
-            loop {
-                match stream.read(&mut buffer) {
-                    Ok(0) => {
-                        disconnected = true;
-                        break;
-                    }
-                    Ok(bytes_read) => {
-                        self.switcher
-                            .read_buffer
-                            .extend_from_slice(&buffer[..bytes_read]);
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(error) => {
-                        tracing::debug!(?error, "failed reading from switcher client");
-                        disconnected = true;
-                        break;
-                    }
-                }
-            }
-        }
-
-        if disconnected {
-            self.switcher.client = None;
-            self.switcher.read_buffer.clear();
-            return;
-        }
-
-        while let Some(newline) = self
-            .switcher
-            .read_buffer
-            .iter()
-            .position(|byte| *byte == b'\n')
-        {
-            let line_bytes: Vec<u8> = self.switcher.read_buffer.drain(..=newline).collect();
-            let line = String::from_utf8_lossy(&line_bytes[..line_bytes.len() - 1]);
-            let trimmed = line.trim();
-            if let Some(index_text) = trimmed.strip_prefix("SELECT ") {
-                if let Ok(index) = index_text.trim().parse::<usize>() {
-                    if let Some(session) = self.switcher.session.as_mut()
-                        && index < session.entries.len()
-                    {
-                        session.selected = index;
-                    }
-                    self.commit_window_switcher();
-                }
-            } else if trimmed == "CANCEL" {
-                self.cancel_window_switcher();
-            }
+        if let Err(error) = client.writer.write_all(message.as_bytes()) {
+            tracing::warn!(?error, "switcher client is not keeping up; disconnecting it");
+            self.disconnect_switcher_client();
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/switcher.rs"]
+mod tests;

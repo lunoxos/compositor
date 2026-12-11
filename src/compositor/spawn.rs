@@ -1,7 +1,20 @@
 use std::{
+    collections::BTreeMap,
+    ffi::OsString,
     io,
-    process::{Command, ExitStatus},
+    process::{Child, Command, Stdio},
 };
+
+use smithay::reexports::{
+    calloop::{
+        LoopHandle, PostAction,
+        generic::Generic,
+        Interest, Mode,
+    },
+    rustix::process::{Pid, PidfdFlags, pidfd_open},
+};
+
+use crate::compositor::Lucompositor;
 
 const TERMINALS: &[(&str, &[&str])] = &[
     ("ptyxis", &["--new-window"]),
@@ -15,70 +28,156 @@ const TERMINALS: &[(&str, &[&str])] = &[
     ("weston-terminal", &[]),
 ];
 
-pub fn spawn_terminal() {
-    std::thread::spawn(|| {
-        run_first_available(TERMINALS, |program, args| {
-            Command::new(program).args(args).status()
-        })
-    });
+const ACTIVATION_ENVIRONMENT: &[&str] = &[
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "XCURSOR_THEME",
+    "XCURSOR_SIZE",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "XDG_SESSION_DESKTOP",
+];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChildEnvironment {
+    vars: BTreeMap<String, String>,
+}
+
+impl ChildEnvironment {
+    pub fn set(&mut self, key: &str, value: impl Into<String>) {
+        self.vars.insert(key.to_string(), value.into());
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        self.vars.remove(key);
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.vars.get(key).map(String::as_str)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.vars.iter().map(|(key, value)| (key.as_str(), value.as_str()))
+    }
+
+    pub fn apply(&self, command: &mut Command) {
+        command.envs(self.iter());
+    }
+}
+
+pub fn parse_initial_command(args: impl IntoIterator<Item = OsString>) -> Option<Vec<OsString>> {
+    let mut args = args.into_iter();
+    match args.next()?.to_str()? {
+        "-c" | "--command" => {
+            let argv: Vec<OsString> = args.collect();
+            (!argv.is_empty()).then_some(argv)
+        }
+        _ => None,
+    }
 }
 
 fn run_first_available(
     programs: &[(&str, &[&str])],
-    mut run: impl FnMut(&str, &[&str]) -> io::Result<ExitStatus>,
-) {
+    mut launch: impl FnMut(&str, &[&str]) -> io::Result<()>,
+) -> bool {
     for (program, args) in programs {
-        match run(program, args) {
-            Ok(status) => return report_terminal_status(program, status),
+        match launch(program, args) {
+            Ok(()) => return true,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return tracing::error!(%error, program, "failed to launch terminal"),
+            Err(error) => {
+                tracing::error!(%error, program, "failed to launch terminal");
+                return false;
+            }
         }
     }
     let names: Vec<_> = programs.iter().map(|(program, _)| *program).collect();
     tracing::error!("no terminal emulator found (tried {})", names.join(", "));
+    false
 }
 
-fn report_terminal_status(terminal: &str, status: ExitStatus) {
-    if !status.success() {
-        tracing::error!(terminal, %status, "terminal exited unsuccessfully");
+impl Lucompositor {
+    fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let mut command = Command::new(program);
+        self.child_environment.apply(&mut command);
+        command.stdin(Stdio::null());
+        command
+    }
+
+    fn launch(&self, mut command: Command, label: String) -> io::Result<()> {
+        let child = command.spawn()?;
+        reap_when_exited(&self.handle, child, label);
+        Ok(())
+    }
+
+    pub fn spawn_terminal(&mut self) {
+        run_first_available(TERMINALS, |program, args| {
+            let mut command = self.command(program);
+            command.args(args);
+            self.launch(command, program.to_string())
+        });
+    }
+
+    pub fn spawn_argv(&mut self, argv: &[OsString]) {
+        let Some((program, args)) = argv.split_first() else {
+            return;
+        };
+        let mut command = self.command(program);
+        command.args(args);
+        let label = program.to_string_lossy().into_owned();
+        if let Err(error) = self.launch(command, label.clone()) {
+            tracing::error!(%error, program = %label, "could not start command");
+        }
+    }
+
+    pub fn spawn_shell_command(&mut self, shell_command: &str) {
+        let mut command = self.command("sh");
+        command.arg("-c").arg(shell_command);
+        if let Err(error) = self.launch(command, shell_command.to_string()) {
+            tracing::error!(command = %shell_command, %error, "could not run custom keybinding command");
+        }
+    }
+
+    pub fn import_session_environment(&mut self) {
+        let mut command = self.command("dbus-update-activation-environment");
+        command.arg("--systemd").args(ACTIVATION_ENVIRONMENT);
+        if let Err(error) = self.launch(command, "dbus-update-activation-environment".into()) {
+            tracing::warn!(%error, "could not run dbus-update-activation-environment");
+        }
     }
 }
 
-pub fn spawn_command(command: &str) {
-    let command = command.to_string();
-    std::thread::spawn(move || {
-        let _ = Command::new(&command).status();
-    });
-}
-
-pub fn spawn_shell_command(command: &str) {
-    let command = command.to_string();
-    std::thread::spawn(move || match Command::new("sh").arg("-c").arg(&command).status() {
-        Ok(status) if !status.success() => {
-            tracing::warn!(%command, %status, "custom keybinding command failed");
+fn reap_when_exited(handle: &LoopHandle<'static, Lucompositor>, mut child: Child, label: String) {
+    let pidfd = match pidfd_open(Pid::from_child(&child), PidfdFlags::empty()) {
+        Ok(fd) => fd,
+        Err(error) => {
+            tracing::debug!(%error, "pidfd_open failed; reaping child on a thread");
+            std::thread::spawn(move || report_exit(&label, child.wait()));
+            return;
         }
-        Ok(_) => {}
-        Err(error) => tracing::error!(%command, %error, "could not run custom keybinding command"),
-    });
-}
-
-pub fn import_session_environment() {
-    std::thread::spawn(|| {
-        let result = Command::new("dbus-update-activation-environment")
-            .args([
-                "--systemd",
-                "WAYLAND_DISPLAY",
-                "XDG_CURRENT_DESKTOP",
-                "XDG_SESSION_TYPE",
-                "XDG_SESSION_DESKTOP",
-            ])
-            .status();
-        match result {
-            Ok(status) if status.success() => {}
-            Ok(status) => tracing::warn!(%status, "dbus-update-activation-environment failed"),
-            Err(error) => tracing::warn!(%error, "could not run dbus-update-activation-environment"),
+    };
+    let source = Generic::new(pidfd, Interest::READ, Mode::Level);
+    let result = handle.insert_source(source, move |_, _, _| match child.try_wait() {
+        Ok(Some(status)) => {
+            report_exit(&label, Ok(status));
+            Ok(PostAction::Remove)
+        }
+        Ok(None) => Ok(PostAction::Continue),
+        Err(error) => {
+            report_exit(&label, Err(error));
+            Ok(PostAction::Remove)
         }
     });
+    if let Err(error) = result {
+        tracing::warn!(error = %error.error, "could not watch child process for exit");
+    }
+}
+
+fn report_exit(label: &str, status: io::Result<std::process::ExitStatus>) {
+    match status {
+        Ok(status) if status.success() => tracing::debug!(program = label, "child exited"),
+        Ok(status) => tracing::warn!(program = label, %status, "child exited unsuccessfully"),
+        Err(error) => tracing::warn!(program = label, %error, "could not wait for child"),
+    }
 }
 
 #[cfg(test)]

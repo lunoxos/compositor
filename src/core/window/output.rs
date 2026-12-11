@@ -3,10 +3,7 @@ use smithay::{
     desktop::{Space, Window},
     input::pointer::MotionEvent,
     output::Output,
-    reexports::{
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
-        wayland_server::protocol::wl_surface::WlSurface,
-    },
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
 };
 
@@ -20,6 +17,7 @@ use super::{
         next_horizontal_output_origin, point_in_any_output, rect_contains_point,
         relocate_rect_to_area, window_center,
     },
+    kind::{WindowStateUpdate, apply_window_state},
     types::FullscreenWindow,
 };
 
@@ -44,11 +42,8 @@ impl Lucompositor {
             })
             .collect();
         for surface in fullscreen_surfaces {
-            if let Some(toplevel) = self.toplevel_for_surface(&surface) {
-                self.leave_fullscreen(&toplevel);
-            } else {
-                self.fullscreen_windows.remove(&surface);
-            }
+            self.leave_fullscreen(&surface);
+            self.fullscreen_windows.remove(&surface);
         }
 
         let hidden_fs_surfaces: Vec<WlSurface> = self
@@ -60,17 +55,15 @@ impl Lucompositor {
             .collect();
         for surface in hidden_fs_surfaces {
             if let Some(fullscreen) = self.hidden_workspace_fullscreen.remove(&surface) {
-                if let Some(toplevel) = self.toplevel_for_surface(&surface) {
-                    toplevel.with_pending_state(|state| {
-                        state.states.unset(xdg_toplevel::State::Fullscreen);
-                        state.fullscreen_output = None;
-                        state.size = Some(fullscreen.restore_geometry.size);
-                        if fullscreen.was_maximized {
-                            state.states.set(xdg_toplevel::State::Maximized);
-                        }
-                    });
-                    toplevel.send_pending_configure();
-                }
+                apply_window_state(
+                    &fullscreen.window,
+                    WindowStateUpdate {
+                        fullscreen: Some(false),
+                        maximized: fullscreen.was_maximized.then_some(true),
+                        size: Some(Some(fullscreen.restore_geometry.size)),
+                        ..Default::default()
+                    },
+                );
                 if let Some(hidden) = self.hidden_workspace_windows.get_mut(&surface) {
                     hidden.location = fullscreen.restore_geometry.loc;
                 }

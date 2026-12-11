@@ -3,38 +3,22 @@ use crate::compositor::Lucompositor;
 use smithay::{
     backend::input::InputTime,
     input::pointer::MotionEvent,
-    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+    output::Output,
     utils::{Point, Rectangle, SERIAL_COUNTER},
 };
 
 fn test_output(name: &str, width: i32, height: i32) -> Output {
-    let output = Output::new(
-        name.to_string(),
-        PhysicalProperties {
-            size: (0, 0).into(),
-            subpixel: Subpixel::Unknown,
-            make: "Test".into(),
-            model: "Virtual".into(),
-            serial_number: "1".into(),
-        },
-    );
-    let mode = Mode {
-        size: (width, height).into(),
-        refresh: 60_000,
-    };
-    output.change_current_state(Some(mode), None, Some(Scale::Integer(1)), None);
-    output.set_preferred(mode);
-    output
+    crate::compositor::test_support::virtual_output(name, width, height)
 }
 
 #[test]
-fn pointer_clamping_handles_empty_outputs() {
+fn pointer_has_nowhere_to_go_when_every_monitor_is_unplugged() {
     assert_eq!(clamp_pointer_to_outputs(Point::from((10.0, 20.0)), &[]), None);
     assert_eq!(outputs_bounding_box(&[]), None);
 }
 
 #[test]
-fn pointer_crosses_between_side_by_side_and_stacked_monitors() {
+fn pointer_crosses_between_monitors_but_cannot_escape_into_dead_corners() {
     let side_by_side = [
         Rectangle::new((0, 0).into(), (1920, 1080).into()),
         Rectangle::new((1920, 0).into(), (2560, 1440).into()),
@@ -67,7 +51,7 @@ fn pointer_crosses_between_side_by_side_and_stacked_monitors() {
 }
 
 #[test]
-fn outputs_bounding_box_spans_multi_monitor_layouts() {
+fn desktop_area_covers_every_monitor_even_with_mismatched_heights() {
     let outputs = [
         Rectangle::new((0, 0).into(), (1920, 1080).into()),
         Rectangle::new((1920, 0).into(), (2560, 1440).into()),
@@ -80,7 +64,7 @@ fn outputs_bounding_box_spans_multi_monitor_layouts() {
 }
 
 #[test]
-fn seat_pointer_moves_and_clamps_across_virtual_monitors() {
+fn moving_the_mouse_onto_the_second_monitor_puts_the_pointer_on_that_monitor() {
     let (_event_loop, mut state, _guard) = Lucompositor::new_for_test();
     let left = test_output("eDP-1", 1920, 1080);
     let right = test_output("DP-1", 2560, 1440);

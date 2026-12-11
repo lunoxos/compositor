@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, rc::Rc};
 
 use smithay::{
     backend::{
@@ -53,8 +53,13 @@ struct TitlebarSignature {
     active: bool,
     width: i32,
     height: i32,
-    scale: f64,
-    settings: TitlebarSettings,
+    settings: Rc<TitlebarSettings>,
+}
+
+pub(crate) type TitlebarCacheKey = (WlSurface, u64);
+
+pub(crate) fn titlebar_cache_key(surface: &WlSurface, scale: f64) -> TitlebarCacheKey {
+    (surface.clone(), scale.to_bits())
 }
 
 pub fn decoration_elements(
@@ -108,13 +113,13 @@ pub fn decoration_elements(
             active,
             width: layout.titlebar.size.w,
             height: layout.titlebar.size.h,
-            scale,
             settings: settings.clone(),
         };
+        let key = titlebar_cache_key(&surface, scale);
 
         let stale = state
             .decorations
-            .get(&surface)
+            .get(&key)
             .is_none_or(|cached| cached.signature != signature);
         if stale {
             let Some(rasterized) = render::rasterize(&layout, &settings, &text, active, scale)
@@ -131,7 +136,7 @@ pub fn decoration_elements(
                 None,
             );
             state.decorations.insert(
-                surface.clone(),
+                key.clone(),
                 CachedTitlebar {
                     signature,
                     pixels,
@@ -140,7 +145,7 @@ pub fn decoration_elements(
             );
         }
 
-        let Some(cached) = state.decorations.get(&surface) else {
+        let Some(cached) = state.decorations.get(&key) else {
             continue;
         };
         let source = Rectangle::from_size(Size::<f64, Logical>::from((
@@ -196,9 +201,14 @@ pub fn decoration_elements(
         groups.push((surface, elements));
     }
 
+    let scales: HashSet<u64> = state
+        .space
+        .outputs()
+        .map(|output| output.current_scale().fractional_scale().to_bits())
+        .collect();
     state
         .decorations
-        .retain(|surface, _| live.contains(surface));
+        .retain(|(surface, scale), _| live.contains(surface) && scales.contains(scale));
 
     groups
 }

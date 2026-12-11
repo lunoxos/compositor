@@ -1,0 +1,61 @@
+PREFIX ?= /usr
+DESTDIR ?=
+BINDIR ?= $(PREFIX)/bin
+DATADIR ?= $(PREFIX)/share
+SCHEMA_DIR ?= $(DATADIR)/glib-2.0/schemas
+SESSION_DIR ?= $(DATADIR)/wayland-sessions
+CARGO ?= cargo
+LUSHELL_DIR ?= $(abspath $(CURDIR)/../shell)
+DEV_ROOT ?= $(abspath $(CURDIR)/..)
+CONFIG_DIR ?= $(or $(XDG_CONFIG_HOME),$(HOME)/.config)/lunox
+
+COMPOSITOR_BIN = target/release/lucompositor
+LUSHELL_BIN = $(LUSHELL_DIR)/target/release/lushell
+SCHEMA_FILES = data/org.lunox.compositor.gschema.xml \
+	data/org.lunox.compositor.keybindings.gschema.xml \
+	$(LUSHELL_DIR)/data/org.lunox.lushell.gschema.xml
+
+all: build
+
+build:
+	$(CARGO) build --release --locked
+	$(CARGO) build --release --locked --manifest-path '$(LUSHELL_DIR)/Cargo.toml'
+
+test:
+	$(CARGO) test --locked
+	$(CARGO) test --locked --manifest-path '$(LUSHELL_DIR)/Cargo.toml'
+
+install:
+	@for binary in '$(COMPOSITOR_BIN)' '$(LUSHELL_BIN)'; do \
+		if [ ! -x "$$binary" ]; then \
+			echo "$$binary is missing: run 'make' as your user before 'sudo make install'" >&2; \
+			exit 1; \
+		fi; \
+	done
+	install -Dm755 '$(COMPOSITOR_BIN)' '$(DESTDIR)$(BINDIR)/lucompositor'
+	install -Dm755 '$(LUSHELL_BIN)' '$(DESTDIR)$(BINDIR)/lushell'
+	install -Dm755 session/lunox-session '$(DESTDIR)$(BINDIR)/lunox-session'
+	install -d '$(DESTDIR)$(SESSION_DIR)'
+	sed -e 's|^Exec=lunox-session$$|Exec=$(BINDIR)/lunox-session|' \
+		-e 's|^TryExec=lunox-session$$|TryExec=$(BINDIR)/lunox-session|' \
+		session/lunox.desktop > '$(DESTDIR)$(SESSION_DIR)/lunox.desktop'
+	chmod 644 '$(DESTDIR)$(SESSION_DIR)/lunox.desktop'
+	install -d '$(DESTDIR)$(SCHEMA_DIR)'
+	install -m644 $(SCHEMA_FILES) '$(DESTDIR)$(SCHEMA_DIR)/'
+	@if [ -z '$(DESTDIR)' ]; then glib-compile-schemas '$(SCHEMA_DIR)'; fi
+
+uninstall:
+	rm -f '$(DESTDIR)$(BINDIR)/lucompositor' '$(DESTDIR)$(BINDIR)/lushell' '$(DESTDIR)$(BINDIR)/lunox-session'
+	rm -f '$(DESTDIR)$(SESSION_DIR)/lunox.desktop'
+	for schema in $(notdir $(SCHEMA_FILES)); do rm -f '$(DESTDIR)$(SCHEMA_DIR)/'"$$schema"; done
+	@if [ -z '$(DESTDIR)' ]; then glib-compile-schemas '$(SCHEMA_DIR)'; fi
+
+install-dev:
+	install -d '$(CONFIG_DIR)'
+	sed -e 's|@DEV_ROOT@|$(DEV_ROOT)|g' session/session.env.in > '$(CONFIG_DIR)/session.env'
+	@echo "wrote $(CONFIG_DIR)/session.env"
+
+uninstall-dev:
+	rm -f '$(CONFIG_DIR)/session.env'
+
+.PHONY: all build test install uninstall install-dev uninstall-dev
