@@ -4,8 +4,14 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Size},
 };
 
-pub const DECORATION_TITLEBAR_HEIGHT: i32 = 30;
+use super::grabs::resize_grab::ResizeEdge;
+
+pub const DECORATION_TITLEBAR_HEIGHT: i32 = 26;
 pub const DECORATION_BORDER_WIDTH: i32 = 2;
+
+pub const RESIZE_OUTSIDE: i32 = 4;
+pub const RESIZE_INSIDE: i32 = 4;
+pub const RESIZE_CORNER: i32 = 14;
 
 pub fn decoration_inset() -> Point<i32, Logical> {
     Point::from((
@@ -33,6 +39,58 @@ pub fn decoration_titlebar(content: Rectangle<i32, Logical>) -> Rectangle<i32, L
             DECORATION_TITLEBAR_HEIGHT + DECORATION_BORDER_WIDTH,
         )),
     )
+}
+
+pub fn resize_edge_at(
+    content: Rectangle<i32, Logical>,
+    pos: Point<f64, Logical>,
+) -> Option<ResizeEdge> {
+    let frame = decoration_frame(content).to_f64();
+    let outside = RESIZE_OUTSIDE as f64;
+    let inside = RESIZE_INSIDE as f64;
+    let corner = RESIZE_CORNER as f64;
+
+    let zone = Rectangle::new(
+        Point::from((frame.loc.x - outside, frame.loc.y - outside)),
+        Size::from((frame.size.w + outside * 2.0, frame.size.h + outside * 2.0)),
+    );
+    if !zone.contains(pos) {
+        return None;
+    }
+
+    let right = frame.loc.x + frame.size.w;
+    let bottom = frame.loc.y + frame.size.h;
+
+    let mut edges = ResizeEdge::empty();
+    if pos.x < frame.loc.x + inside {
+        edges |= ResizeEdge::LEFT;
+    } else if pos.x >= right - inside {
+        edges |= ResizeEdge::RIGHT;
+    }
+    if pos.y < frame.loc.y + inside {
+        edges |= ResizeEdge::TOP;
+    } else if pos.y >= bottom - inside {
+        edges |= ResizeEdge::BOTTOM;
+    }
+    if edges.is_empty() {
+        return None;
+    }
+
+    if !edges.intersects(ResizeEdge::TOP | ResizeEdge::BOTTOM) {
+        if pos.y < frame.loc.y + corner {
+            edges |= ResizeEdge::TOP;
+        } else if pos.y >= bottom - corner {
+            edges |= ResizeEdge::BOTTOM;
+        }
+    }
+    if !edges.intersects(ResizeEdge::LEFT | ResizeEdge::RIGHT) {
+        if pos.x < frame.loc.x + corner {
+            edges |= ResizeEdge::LEFT;
+        } else if pos.x >= right - corner {
+            edges |= ResizeEdge::RIGHT;
+        }
+    }
+    Some(edges)
 }
 
 pub fn decorated_content_size(frame_size: Size<i32, Logical>) -> Size<i32, Logical> {

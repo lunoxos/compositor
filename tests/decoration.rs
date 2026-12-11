@@ -38,17 +38,17 @@ fn default_layout_puts_the_buttons_on_the_right_and_centers_the_title() {
 
     assert_eq!(
         button_x(&layout),
-        vec![810, 810 + BUTTON_SIZE + BUTTON_GAP, 810 + 2 * (BUTTON_SIZE + BUTTON_GAP)]
+        vec![826, 826 + BUTTON_SIZE + BUTTON_GAP, 826 + 2 * (BUTTON_SIZE + BUTTON_GAP)]
     );
     assert_eq!(
         layout.buttons[0].1,
-        Rectangle::new(Point::from((810, 205)), (22, 22).into())
+        Rectangle::new(Point::from((826, 207)), (18, 18).into())
     );
     assert_eq!(
         layout.title_slot,
         Rectangle::new(
             Point::from((108, 200)),
-            (802 - 108, 32).into()
+            (818 - 108, 32).into()
         )
     );
     for (_, rect) in &layout.buttons {
@@ -70,12 +70,12 @@ fn placing_buttons_on_the_left_moves_the_title_to_the_right_of_them() {
 
     assert_eq!(button_x(&layout)[0], 100 + TITLEBAR_PADDING);
     let last = &layout.buttons[2].1;
-    assert_eq!(last.loc.x + last.size.w, 100 + TITLEBAR_PADDING + 82);
+    assert_eq!(last.loc.x + last.size.w, 100 + TITLEBAR_PADDING + 66);
     assert_eq!(
         layout.title_slot,
         Rectangle::new(
-            Point::from((108 + 82 + TITLEBAR_PADDING, 200)),
-            (694, 32).into()
+            Point::from((108 + 66 + TITLEBAR_PADDING, 200)),
+            (710, 32).into()
         )
     );
 }
@@ -87,7 +87,7 @@ fn hiding_the_title_leaves_the_buttons_where_they_are() {
     let layout = titlebar_layout(bar(), &settings);
 
     assert_eq!(layout.title_slot.size.w, 0);
-    assert_eq!(button_x(&layout), vec![810, 840, 870]);
+    assert_eq!(button_x(&layout), vec![826, 850, 874]);
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn button_order_and_visibility_follow_the_setting() {
 
     assert_eq!(layout.buttons.len(), 1);
     assert_eq!(layout.buttons[0].0, TitlebarButton::Close);
-    assert_eq!(layout.buttons[0].1.loc.x, 870);
+    assert_eq!(layout.buttons[0].1.loc.x, 874);
 
     settings.right_buttons = vec![TitlebarButton::Close, TitlebarButton::Minimize];
     let reordered = titlebar_layout(bar(), &settings);

@@ -49,7 +49,16 @@ pub fn rasterize(
         set_color(&context, background);
         let _ = context.paint();
 
-        context.set_line_width(1.6);
+        set_color(&context, settings.border_color);
+        context.rectangle(
+            bar.loc.x as f64,
+            (bar.loc.y + bar.size.h - 1) as f64,
+            bar.size.w as f64,
+            1.0,
+        );
+        let _ = context.fill();
+
+        context.set_line_width(1.5);
         context.set_line_cap(LineCap::Round);
 
         draw_buttons(&context, layout, settings, active);
@@ -110,7 +119,13 @@ fn draw_buttons(
     }
 
     for (button, rect) in &layout.buttons {
-        let inset = 6.0;
+        if active {
+            set_color(context, settings.title_color);
+        } else {
+            context.set_source_rgba(0.65, 0.67, 0.72, 1.0);
+        }
+
+        let inset = rect.size.w as f64 * 0.3;
         let left = rect.loc.x as f64 + inset;
         let top = rect.loc.y as f64 + inset;
         let right = rect.loc.x as f64 + rect.size.w as f64 - inset;
@@ -130,14 +145,6 @@ fn draw_buttons(
                 context.line_to(right, bottom);
                 context.move_to(right, top);
                 context.line_to(left, bottom);
-            }
-            TitlebarButton::AppMenu => {
-                context.move_to(left, bottom - 6.0);
-                context.line_to(left + 4.0, bottom - 6.0);
-                context.move_to(left, bottom - 4.0);
-                context.line_to(left + 4.0, bottom - 4.0);
-                context.move_to(left, bottom - 2.0);
-                context.line_to(left + 4.0, bottom - 2.0);
             }
         }
         let _ = context.stroke();

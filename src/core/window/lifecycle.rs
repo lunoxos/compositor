@@ -15,9 +15,11 @@ use crate::{
         settings::TitlebarButton,
         window::{
             decoration::{
-                decoration_titlebar, uses_server_side_decorations, window_frame_size, window_inset,
+                decoration_titlebar, resize_edge_at, uses_server_side_decorations,
+                window_frame_size, window_inset,
             },
             geometry::window_center,
+            grabs::resize_grab::ResizeEdge,
         },
     },
     frames::decoration::titlebar_layout,
@@ -204,6 +206,25 @@ impl Lucompositor {
             .cloned()
     }
 
+    pub(crate) fn resize_edge_window_at(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(Window, ResizeEdge)> {
+        self.space.elements().rev().find_map(|window| {
+            let toplevel = window.toplevel()?;
+            let surface = toplevel.wl_surface();
+            if self.fullscreen_windows.contains_key(surface)
+                || self.maximized_windows.contains_key(surface)
+                || self.tiled_windows.contains_key(surface)
+                || !uses_server_side_decorations(window)
+            {
+                return None;
+            }
+            let content = self.space.element_geometry(window)?;
+            resize_edge_at(content, pos).map(|edges| (window.clone(), edges))
+        })
+    }
+
     pub(crate) fn titlebar_button_at(
         &self,
         pos: Point<f64, Logical>,
@@ -241,7 +262,6 @@ impl Lucompositor {
                     self.maximize_window(&toplevel);
                 }
             }
-            TitlebarButton::AppMenu => {}
         }
     }
 

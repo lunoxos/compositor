@@ -114,7 +114,6 @@ pub enum TitlebarButton {
     Minimize,
     Maximize,
     Close,
-    AppMenu,
 }
 
 impl TitlebarButton {
@@ -124,7 +123,6 @@ impl TitlebarButton {
             Self::Minimize => "minimize",
             Self::Maximize => "maximize",
             Self::Close => "close",
-            Self::AppMenu => "appmenu",
         }
     }
 
@@ -133,7 +131,6 @@ impl TitlebarButton {
             "minimize" | "min" => Some(Self::Minimize),
             "maximize" | "max" => Some(Self::Maximize),
             "close" => Some(Self::Close),
-            "appmenu" => Some(Self::AppMenu),
             _ => None,
         }
     }
@@ -492,7 +489,7 @@ fn parse_button_layout(layout: &str) -> (Vec<TitlebarButton>, Vec<TitlebarButton
         let mut buttons = Vec::new();
         for name in s.split(',') {
             let name = name.trim();
-            if name.is_empty() {
+            if name.is_empty() || name == "appmenu" {
                 continue;
             }
             match TitlebarButton::from_name(name) {

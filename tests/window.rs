@@ -3,6 +3,8 @@
         decorated_frame_size, maximized_drag_restore_location, next_horizontal_output_origin,
         point_in_any_output, relocate_rect_to_area, tile_geometry, window_center,
     };
+    use crate::core::window::decoration::resize_edge_at;
+    use crate::core::window::grabs::resize_grab::ResizeEdge;
     use crate::compositor::Lucompositor;
     use smithay::{
         backend::input::InputTime,
@@ -35,10 +37,10 @@
     fn decoration_frame_surrounds_content_and_reserves_the_titlebar() {
         let content = Rectangle::new((100, 200).into(), (800, 600).into());
         let frame = decoration_frame(content);
-        assert_eq!(frame, Rectangle::new((98, 168).into(), (804, 634).into()));
+        assert_eq!(frame, Rectangle::new((98, 172).into(), (804, 630).into()));
 
         let titlebar = decoration_titlebar(content);
-        assert_eq!(titlebar, Rectangle::new((98, 168).into(), (804, 32).into()));
+        assert_eq!(titlebar, Rectangle::new((98, 172).into(), (804, 28).into()));
 
         assert_eq!(
             decorated_content_size(frame.size),
@@ -258,4 +260,34 @@
 
         assert!((edp.current_scale().fractional_scale() - 1.25).abs() < 1e-6);
         assert!((dp.current_scale().fractional_scale() - 1.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn resize_edges_are_found_around_the_decoration_frame() {
+        let content = Rectangle::new((100, 200).into(), (800, 600).into());
+        let at = |x: f64, y: f64| resize_edge_at(content, Point::from((x, y)));
+
+        assert_eq!(at(98.5, 500.0), Some(ResizeEdge::LEFT));
+        assert_eq!(at(95.0, 500.0), Some(ResizeEdge::LEFT));
+        assert_eq!(at(901.0, 500.0), Some(ResizeEdge::RIGHT));
+        assert_eq!(at(500.0, 801.0), Some(ResizeEdge::BOTTOM));
+        assert_eq!(at(500.0, 173.0), Some(ResizeEdge::TOP));
+        assert_eq!(at(500.0, 169.0), Some(ResizeEdge::TOP));
+
+        assert_eq!(at(99.0, 173.0), Some(ResizeEdge::TOP_LEFT));
+        assert_eq!(at(900.0, 173.0), Some(ResizeEdge::TOP_RIGHT));
+        assert_eq!(at(99.0, 800.0), Some(ResizeEdge::BOTTOM_LEFT));
+        assert_eq!(at(900.0, 800.0), Some(ResizeEdge::BOTTOM_RIGHT));
+        assert_eq!(at(99.0, 180.0), Some(ResizeEdge::TOP_LEFT));
+    }
+
+    #[test]
+    fn the_middle_of_the_titlebar_and_content_do_not_resize() {
+        let content = Rectangle::new((100, 200).into(), (800, 600).into());
+        let at = |x: f64, y: f64| resize_edge_at(content, Point::from((x, y)));
+
+        assert_eq!(at(500.0, 185.0), None);
+        assert_eq!(at(500.0, 500.0), None);
+        assert_eq!(at(50.0, 500.0), None);
+        assert_eq!(at(500.0, 900.0), None);
     }

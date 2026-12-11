@@ -17,7 +17,10 @@ use crate::{
     compositor::{Lucompositor, spawn},
     core::{
         keybindings::{Action, Binding, Shortcut},
-        window::{TileSide, grabs::MoveSurfaceGrab},
+        window::{
+            TileSide,
+            grabs::{MoveSurfaceGrab, ResizeSurfaceGrab},
+        },
     },
 };
 
@@ -229,7 +232,34 @@ impl Lucompositor {
                     && !over_panel)
                     .then(|| pointer.current_location())
                     .filter(|location| self.surface_under(*location).is_none());
-                if let Some((window, titlebar_button)) = press_on_decoration
+                const BTN_LEFT: u32 = 0x110;
+                if let Some((window, edges)) = press_on_decoration
+                    .filter(|_| button == BTN_LEFT)
+                    .and_then(|location| self.resize_edge_window_at(location))
+                {
+                    let Some(toplevel) = window.toplevel() else {
+                        return;
+                    };
+                    let surface = toplevel.wl_surface().clone();
+                    let Some(initial_location) = self.space.element_location(&window) else {
+                        return;
+                    };
+                    let initial_size = window.geometry().size;
+                    let location = pointer.current_location();
+                    self.focus_window_from_pointer(window.clone(), serial);
+                    let start_data = GrabStartData {
+                        focus: Some((surface, location)),
+                        button,
+                        location,
+                    };
+                    let grab = ResizeSurfaceGrab::start(
+                        start_data,
+                        window,
+                        edges,
+                        Rectangle::new(initial_location, initial_size),
+                    );
+                    pointer.set_grab(self, grab, serial, Focus::Clear);
+                } else if let Some((window, titlebar_button)) = press_on_decoration
                     .and_then(|location| self.titlebar_button_at(location))
                 {
                     self.focus_window_from_pointer(window.clone(), serial);

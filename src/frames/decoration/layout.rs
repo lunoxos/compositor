@@ -4,8 +4,8 @@ use crate::core::settings::{
     TitlePosition, TitlebarButton, TitlebarSettings,
 };
 
-pub const BUTTON_SIZE: i32 = 22;
-pub const BUTTON_GAP: i32 = 8;
+pub const BUTTON_SIZE: i32 = 18;
+pub const BUTTON_GAP: i32 = 6;
 pub const TITLEBAR_PADDING: i32 = 8;
 
 #[derive(Debug, Clone, PartialEq)]
