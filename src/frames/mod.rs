@@ -48,13 +48,13 @@ pub fn frame_clear_color(has_fullscreen: bool, fallback_color: [f32; 4]) -> [f32
 }
 
 pub fn surface_tree_wants_frame(surface: &WlSurface) -> bool {
-    let mut wants = false;
+    let wants = std::cell::Cell::new(false);
     with_surface_tree_downward(
         surface,
         (),
         |_, _, _| TraversalAction::DoChildren(()),
         |_, states, _| {
-            if !wants
+            if !wants.get()
                 && !states
                     .cached_state
                     .get::<SurfaceAttributes>()
@@ -62,12 +62,12 @@ pub fn surface_tree_wants_frame(surface: &WlSurface) -> bool {
                     .frame_callbacks
                     .is_empty()
             {
-                wants = true;
+                wants.set(true);
             }
         },
-        |_, _, _| !wants,
+        |_, _, _| !wants.get(),
     );
-    wants
+    wants.get()
 }
 
 fn tree_and_popups_want_frame(surface: &WlSurface) -> bool {
