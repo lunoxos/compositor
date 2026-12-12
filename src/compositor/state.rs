@@ -116,6 +116,13 @@ pub struct Lucompositor {
     pub(crate) redraw_ping: Option<Ping>,
     pub(crate) redraw_hook: Option<Box<dyn FnMut(&mut Lucompositor)>>,
     pub(crate) logind: Option<crate::compositor::logind::Logind>,
+    pub(crate) safe_mode: crate::compositor::safe_mode::SafeMode,
+    pub(crate) crash_dialog: Option<crate::frames::crash_dialog::CrashDialog>,
+    pub(crate) restart_requested: bool,
+    pub(crate) shell_failures: u32,
+    pub(crate) xwayland_failures: u32,
+    pub(crate) xwayland_restart_pending: bool,
+    pub(crate) loop_signal_stopping: bool,
     pub image_capture_source_state: ImageCaptureSourceState,
     pub output_capture_source_state: OutputCaptureSourceState,
     pub image_copy_capture_state: ImageCopyCaptureState,
@@ -187,6 +194,14 @@ impl Lucompositor {
         display: Display<Self>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let settings = CompositorSettings::new()?;
+        Self::new_with_settings(event_loop, display, settings, true)
+    }
+
+    pub fn new_safe(
+        event_loop: &mut EventLoop<'static, Self>,
+        display: Display<Self>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let settings = CompositorSettings::new_defaults()?;
         Self::new_with_settings(event_loop, display, settings, true)
     }
 
@@ -350,6 +365,13 @@ impl Lucompositor {
             redraw_ping: None,
             redraw_hook: None,
             logind: None,
+            safe_mode: Default::default(),
+            crash_dialog: None,
+            restart_requested: false,
+            shell_failures: 0,
+            xwayland_failures: 0,
+            xwayland_restart_pending: false,
+            loop_signal_stopping: false,
             image_capture_source_state,
             output_capture_source_state,
             image_copy_capture_state,
@@ -417,11 +439,47 @@ impl Lucompositor {
         display: Display<Lucompositor>,
         event_loop: &mut EventLoop<'static, Self>,
     ) -> Result<OsString, Box<dyn std::error::Error>> {
+        let loop_handle = event_loop.handle();
+        if let Some((name, listener)) = crate::compositor::socket_handoff::adopt_held_socket() {
+            tracing::info!(socket = %name, "using the Wayland socket held by the session; apps that reconnect survive restarts");
+            loop_handle.insert_source(
+                smithay::reexports::calloop::generic::Generic::new(
+                    listener,
+                    smithay::reexports::calloop::Interest::READ,
+                    smithay::reexports::calloop::Mode::Level,
+                ),
+                |_, listener, state| {
+                    loop {
+                        match listener.accept() {
+                            Ok((client_stream, _)) => {
+                                let client_state = ClientState {
+                                    disconnect_ping: Some(state.client_disconnect_ping.clone()),
+                                    ..ClientState::default()
+                                };
+                                if let Err(error) = state
+                                    .display_handle
+                                    .insert_client(client_stream, Arc::new(client_state))
+                                {
+                                    tracing::warn!(?error, "failed to accept Wayland client");
+                                }
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(error) => {
+                                tracing::warn!(%error, "failed to accept a Wayland connection");
+                                break;
+                            }
+                        }
+                    }
+                    Ok(smithay::reexports::calloop::PostAction::Continue)
+                },
+            )?;
+            Self::attach_display(display, event_loop)?;
+            return Ok(OsString::from(name));
+        }
+
         let listening_socket = ListeningSocketSource::new_auto()?;
 
         let socket_name = listening_socket.socket_name().to_os_string();
-
-        let loop_handle = event_loop.handle();
 
         loop_handle.insert_source(listening_socket, move |client_stream, _, state| {
             let client_state = ClientState {
@@ -450,6 +508,7 @@ impl Lucompositor {
             |_, display, state| {
                 if let Err(error) = unsafe { display.get_mut().dispatch_clients(state) } {
                     tracing::error!(?error, "failed to dispatch Wayland clients");
+                    state.loop_signal_stopping = true;
                     state.loop_signal.stop();
                 }
                 Ok(PostAction::Continue)

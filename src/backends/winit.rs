@@ -170,6 +170,7 @@ pub fn init_winit(
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => render_winit_frame(&mut event_runtime.borrow_mut(), state, true),
             WinitEvent::CloseRequested => {
+                state.loop_signal_stopping = true;
                 state.loop_signal.stop();
             }
             _ => (),
@@ -218,7 +219,11 @@ fn render_winit_frame(runtime: &mut WinitRuntime, state: &mut Lucompositor, pace
                 return;
             }
         };
-        let cursor_elements = if let Some(pointer) = state.seat.get_pointer().filter(|_| !state.screen_blanked) {
+        let cursor_elements = if let Some(pointer) = state
+            .seat
+            .get_pointer()
+            .filter(|_| !state.screen_blanked && !state.safe_mode.is_on())
+        {
             match render_cursor_elements(
                 renderer,
                 &mut state.cursor_manager,

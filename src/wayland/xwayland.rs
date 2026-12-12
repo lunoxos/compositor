@@ -356,10 +356,38 @@ impl XwmHandler for Lucompositor {
         self.xwm = None;
         self.xdisplay = None;
         self.child_environment.remove("DISPLAY");
+        tracing::warn!("Xwayland went away");
+        self.schedule_xwayland_restart();
     }
 }
 
 impl Lucompositor {
+    pub(crate) fn schedule_xwayland_restart(&mut self) {
+        if self.xwayland_restart_pending || self.loop_signal_stopping {
+            return;
+        }
+        self.xwayland_restart_pending = true;
+        let delay = crate::compositor::spawn::restart_delay(self.xwayland_failures);
+        self.xwayland_failures += 1;
+        tracing::info!(?delay, "restarting Xwayland");
+        let restart = self.handle.insert_source(
+            smithay::reexports::calloop::timer::Timer::from_duration(delay),
+            |_, _, state| {
+                state.xwayland_restart_pending = false;
+                let handle = state.handle.clone();
+                if let Err(error) = state.start_xwayland(&handle) {
+                    tracing::warn!(?error, "Xwayland did not restart");
+                    state.schedule_xwayland_restart();
+                }
+                smithay::reexports::calloop::timer::TimeoutAction::Drop
+            },
+        );
+        if let Err(error) = restart {
+            self.xwayland_restart_pending = false;
+            tracing::error!(error = %error.error, "could not schedule an Xwayland restart");
+        }
+    }
+
     pub fn start_xwayland(
         &mut self,
         handle: &LoopHandle<'static, Lucompositor>,
@@ -406,6 +434,7 @@ impl Lucompositor {
                         state.xwm = Some(xwm);
                         state.xdisplay = Some(display_number);
                         tracing::info!(display_number, "Xwayland is ready");
+                        state.xwayland_failures = 0;
                     }
                     Err(error) => {
                         tracing::error!(?error, "failed to start the X11 window manager")
@@ -414,7 +443,8 @@ impl Lucompositor {
             }
             XWaylandEvent::Error => {
                 state.child_environment.remove("DISPLAY");
-                tracing::error!("Xwayland failed to start")
+                tracing::error!("Xwayland failed to start");
+                state.schedule_xwayland_restart();
             }
         })?;
 

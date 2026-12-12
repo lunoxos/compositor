@@ -1,4 +1,5 @@
 pub mod capture;
+pub mod crash_dialog;
 pub mod cursor;
 pub mod gtk_frames;
 pub mod gtk_shadow;

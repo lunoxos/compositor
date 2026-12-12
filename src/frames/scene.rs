@@ -314,6 +314,43 @@ fn lock_elements(
     .collect()
 }
 
+fn crash_dialog_elements(
+    state: &mut Lucompositor,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+) -> Option<Vec<SceneElement>> {
+    let output_geometry = state.space.output_geometry(output)?;
+    let fractional = output.current_scale().fractional_scale();
+    let placement = Placement {
+        output_origin: output_geometry.loc,
+        scale: fractional,
+    };
+    let dialog = state.crash_dialog.as_mut()?;
+    let backdrop = solid(
+        &dialog.backdrop_id,
+        output_geometry,
+        crate::frames::crash_dialog::BACKDROP_COLOR,
+        &placement,
+    );
+    let mut elements = Vec::new();
+    let rect = crate::frames::crash_dialog::text_rect(output_geometry);
+    if let Some((buffer, pixels)) = dialog.picture(fractional.ceil() as i32, rect.size) {
+        let piece = DecorationPiece {
+            buffer,
+            pixels,
+            rect,
+            alpha: 1.0,
+        };
+        elements.extend(
+            decoration_parts(renderer, std::slice::from_ref(&piece), 1.0, &placement)
+                .into_iter()
+                .map(SceneElement::Window),
+        );
+    }
+    elements.push(SceneElement::Solid(backdrop));
+    Some(elements)
+}
+
 pub fn scene_elements(
     state: &mut Lucompositor,
     renderer: &mut GlesRenderer,
@@ -325,6 +362,9 @@ pub fn scene_elements(
     }
     if state.is_locked() {
         return Some(lock_elements(state, renderer, output));
+    }
+    if state.crash_dialog.is_some() {
+        return crash_dialog_elements(state, renderer, output);
     }
     let now = Instant::now();
     state.update_window_animations(now);

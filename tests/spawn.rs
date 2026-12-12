@@ -1,6 +1,6 @@
 use super::{
     ACTIVATION_ENVIRONMENT, ChildEnvironment, SESSION_START_SCRIPT, TERMINALS, parse_initial_command,
-    run_first_available,
+    restart_delay, run_first_available,
 };
 use std::{ffi::OsString, io, process::Command};
 
@@ -159,4 +159,14 @@ fn without_the_dbus_tool_the_display_still_reaches_systemd() {
     let lines: Vec<&str> = calls.lines().collect();
     assert!(lines[0].starts_with("systemctl --user import-environment WAYLAND_DISPLAY DISPLAY"));
     assert_eq!(lines[1], "systemctl --user start lunox-session.target");
+}
+
+#[test]
+fn a_crashing_shell_is_restarted_quickly_at_first_then_at_most_every_thirty_seconds() {
+    use std::time::Duration;
+    assert_eq!(restart_delay(0), Duration::from_secs(1));
+    assert_eq!(restart_delay(1), Duration::from_secs(2));
+    assert_eq!(restart_delay(4), Duration::from_secs(16));
+    assert_eq!(restart_delay(5), Duration::from_secs(30));
+    assert_eq!(restart_delay(50), Duration::from_secs(30));
 }

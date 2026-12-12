@@ -569,3 +569,13 @@ fn window_animation_speed_scales_gnome_timings() {
     settings.poll();
     assert!((settings.animation().speed - 2.0 / 3.0).abs() < 1e-9);
 }
+
+#[test]
+fn a_requested_debug_crash_is_cleared_before_it_happens_so_the_next_start_is_normal() {
+    let (settings, _) = memory_settings();
+    assert_eq!(settings.take_debug_crash(), None);
+    settings.settings.set_string("debug-crash", "abort").unwrap();
+    assert_eq!(settings.take_debug_crash().as_deref(), Some("abort"));
+    assert_eq!(settings.settings.string("debug-crash"), "none");
+    assert_eq!(settings.take_debug_crash(), None);
+}

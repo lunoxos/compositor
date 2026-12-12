@@ -330,6 +330,20 @@ impl CompositorSettings {
         ))
     }
 
+    pub fn new_defaults() -> Result<Self, Box<dyn Error>> {
+        let backend = gio::functions::memory_settings_backend_new();
+        let loaded = Self::from_settings(
+            Settings::new_full(&find_schema(SCHEMA_ID)?, Some(&backend), None),
+            Settings::new_full(&find_schema(KEYBINDINGS_SCHEMA_ID)?, Some(&backend), None),
+            find_schema(CUSTOM_KEYBINDING_SCHEMA_ID)?,
+            Some(backend),
+        );
+        let _ = loaded.settings.set_boolean("animations", false);
+        let mut loaded = loaded;
+        loaded.refresh_cache();
+        Ok(loaded)
+    }
+
     fn from_settings(
         settings: Settings,
         keybinding_settings: Settings,
@@ -510,6 +524,16 @@ impl CompositorSettings {
 
     pub fn animation(&self) -> AnimationSettings {
         self.animation
+    }
+
+    pub fn take_debug_crash(&self) -> Option<String> {
+        let request = self.settings.string("debug-crash").to_string();
+        if request == "none" {
+            return None;
+        }
+        let _ = self.settings.set_string("debug-crash", "none");
+        gio::Settings::sync();
+        Some(request)
     }
 
     pub fn lock_command(&self) -> Vec<String> {

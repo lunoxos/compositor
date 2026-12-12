@@ -16,7 +16,17 @@ use backends::{Backend, select_backend};
 use compositor::{spawn, switcher};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let launch = compositor::safe_mode::parse_launch_options(env::args_os().skip(1));
+    if launch.show_version {
+        println!("lucompositor {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if launch.hold_socket {
+        return Err(Box::new(compositor::socket_handoff::hold_socket_and_exec(&launch.rest)));
+    }
     init_logging();
+    compositor::safe_mode::install_panic_report();
+    let safe_mode = launch.safe_mode;
 
     let backend = select_backend()?;
 
@@ -24,7 +34,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let display: Display<Lucompositor> = Display::new()?;
 
-    let mut state = Lucompositor::new(&mut event_loop, display)?;
+    let mut state = if safe_mode.is_on() {
+        tracing::warn!(?safe_mode, "starting in safe mode after a crash");
+        Lucompositor::new_safe(&mut event_loop, display)?
+    } else {
+        Lucompositor::new(&mut event_loop, display)?
+    };
+    state.safe_mode = safe_mode;
     switcher::install(&mut state)?;
 
     let (settings_ping, settings_changed) = make_ping()?;
@@ -57,21 +73,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let loop_handle = event_loop.handle();
-    if let Err(error) = state.start_xwayland(&loop_handle) {
-        tracing::warn!(?error, "failed to start Xwayland");
-    }
-    state.start_gtk_frames();
+    if safe_mode.is_on() {
+        state.open_crash_dialog();
+    } else {
+        let loop_handle = event_loop.handle();
+        if let Err(error) = state.start_xwayland(&loop_handle) {
+            tracing::warn!(?error, "failed to start Xwayland");
+        }
+        state.start_gtk_frames();
 
-    if owns_session {
-        state.start_logind();
-        state.start_systemd_session();
-        state.run_autostart();
-    }
+        if owns_session {
+            state.start_logind();
+            state.start_systemd_session();
+            state.run_autostart();
+        }
 
-    match spawn::parse_initial_command(env::args_os().skip(1)) {
-        Some(argv) => state.spawn_argv(&argv),
-        None => state.spawn_terminal(),
+        match spawn::parse_initial_command(launch.rest) {
+            Some(argv) => state.spawn_supervised(argv),
+            None => state.spawn_terminal(),
+        }
     }
 
     compositor::watchdog::start(&event_loop.handle())?;
@@ -81,8 +101,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.run_redraw_hook();
     })?;
 
-    if owns_session {
+    if owns_session && !safe_mode.is_on() {
         state.stop_systemd_session();
+    }
+    if state.restart_requested {
+        drop(state);
+        drop(event_loop);
+        std::process::exit(compositor::safe_mode::RESTART_EXIT_CODE);
     }
 
     drop(state);

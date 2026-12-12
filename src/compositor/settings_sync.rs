@@ -49,7 +49,26 @@ fn apply_pointer_settings(device: &mut LibinputDevice, settings: PointerSettings
 }
 
 impl Lucompositor {
+    fn crash_on_request(&mut self) {
+        let request = self.settings.take_debug_crash();
+        match request.as_deref() {
+            Some("panic") => panic!("debug-crash: panic requested through dconf"),
+            Some("abort") => {
+                tracing::error!("debug-crash: aborting as requested through dconf");
+                std::process::abort();
+            }
+            Some("freeze") => {
+                tracing::error!("debug-crash: freezing the event loop as requested through dconf");
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn apply_settings_changes(&mut self) {
+        self.crash_on_request();
         self.reconcile_workspace_count();
         self.sync_keyboard_settings();
         self.sync_pointer_settings();
@@ -94,6 +113,7 @@ impl Lucompositor {
 
     pub fn quit_session(&mut self) {
         tracing::info!("quit shortcut pressed; ending the session");
+        self.loop_signal_stopping = true;
         self.loop_signal.stop();
     }
 

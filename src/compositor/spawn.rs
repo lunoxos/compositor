@@ -32,6 +32,13 @@ const TERMINALS: &[(&str, &[&str])] = &[
 
 pub(crate) const SESSION_TARGET: &str = "lunox-session.target";
 
+pub(crate) const MAX_RESTART_DELAY: Duration = Duration::from_secs(30);
+pub(crate) const HEALTHY_UPTIME: Duration = Duration::from_secs(60);
+
+pub(crate) fn restart_delay(failures: u32) -> Duration {
+    Duration::from_secs(1u64 << failures.min(5)).min(MAX_RESTART_DELAY)
+}
+
 pub(crate) const LOCK_SCREENS: &[(&str, &[&str])] = &[("swaylock", &["-f"]), ("gtklock", &["-d"]), ("waylock", &[])];
 
 pub(crate) const SESSION_START_SCRIPT: &str = "if command -v dbus-update-activation-environment >/dev/null 2>&1; then dbus-update-activation-environment --systemd \"$@\"; else systemctl --user import-environment \"$@\"; fi; systemctl --user start lunox-session.target";
@@ -108,6 +115,13 @@ impl Lucompositor {
     pub(crate) fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);
         self.child_environment.apply(&mut command);
+        for variable in [
+            crate::compositor::socket_handoff::SOCKET_FD_ENV,
+            crate::compositor::socket_handoff::LOCK_FD_ENV,
+            crate::compositor::socket_handoff::DISPLAY_ENV,
+        ] {
+            command.env_remove(variable);
+        }
         command.stdin(Stdio::null());
         command
     }
@@ -132,6 +146,62 @@ impl Lucompositor {
             command.args(args).stdout(Stdio::null()).stderr(Stdio::null());
             self.launch(command, program.to_string())
         });
+    }
+
+    pub fn spawn_supervised(&mut self, argv: Vec<OsString>) {
+        self.shell_failures = 0;
+        self.start_supervised(argv);
+    }
+
+    fn start_supervised(&mut self, argv: Vec<OsString>) {
+        let Some((program, args)) = argv.split_first() else {
+            return;
+        };
+        let mut command = self.command(program);
+        command.args(args);
+        let label = program.to_string_lossy().into_owned();
+        match command.spawn() {
+            Ok(child) => {
+                let started = std::time::Instant::now();
+                watch_child(&self.handle, child, move |state, status| {
+                    state.supervised_exited(argv, label, started, status)
+                });
+            }
+            Err(error) => tracing::error!(%error, program = %label, "could not start the desktop shell"),
+        }
+    }
+
+    fn supervised_exited(
+        &mut self,
+        argv: Vec<OsString>,
+        label: String,
+        started: std::time::Instant,
+        status: io::Result<std::process::ExitStatus>,
+    ) {
+        if self.loop_signal_stopping {
+            return;
+        }
+        match &status {
+            Ok(status) if status.success() => {
+                tracing::info!(program = %label, "the desktop shell quit normally; not restarting it");
+                return;
+            }
+            Ok(status) => tracing::warn!(program = %label, %status, "the desktop shell crashed"),
+            Err(error) => tracing::warn!(program = %label, %error, "lost track of the desktop shell"),
+        }
+        if started.elapsed() >= HEALTHY_UPTIME {
+            self.shell_failures = 0;
+        }
+        let delay = restart_delay(self.shell_failures);
+        self.shell_failures += 1;
+        tracing::info!(program = %label, ?delay, "restarting the desktop shell");
+        let restart = self.handle.insert_source(Timer::from_duration(delay), move |_, _, state| {
+            state.start_supervised(argv.clone());
+            TimeoutAction::Drop
+        });
+        if let Err(error) = restart {
+            tracing::error!(error = %error.error, "could not schedule a shell restart");
+        }
     }
 
     pub(crate) fn lock_session(&mut self) {

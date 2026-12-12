@@ -1,5 +1,7 @@
 pub mod autostart;
 pub mod logind;
+pub mod safe_mode;
+pub mod socket_handoff;
 pub mod spawn;
 mod settings_sync;
 pub mod state;

@@ -28,6 +28,14 @@ use crate::{
 
 impl Lucompositor {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        if self.safe_mode.is_on()
+            && !matches!(
+                event,
+                InputEvent::Keyboard { .. } | InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
+            )
+        {
+            return;
+        }
         self.idle_notifier_state.notify_activity(&self.seat);
         self.note_user_activity();
         match event {
@@ -73,6 +81,18 @@ impl Lucompositor {
                             state.shortcut_keys.insert(keycode);
                             let vt = (sym_raw - keysyms::KEY_XF86Switch_VT_1 + 1) as i32;
                             state.switch_vt(vt);
+                            return FilterResult::Intercept(());
+                        }
+
+                        if state.crash_dialog.is_some() {
+                            if key_state == KeyState::Pressed {
+                                match sym_raw {
+                                    keysyms::KEY_Return | keysyms::KEY_KP_Enter => state.restart_desktop(),
+                                    keysyms::KEY_s | keysyms::KEY_S => state.save_crash_report(),
+                                    keysyms::KEY_l | keysyms::KEY_L => state.log_out_from_crash_screen(),
+                                    _ => {}
+                                }
+                            }
                             return FilterResult::Intercept(());
                         }
 

@@ -39,7 +39,7 @@ pub(super) fn render_output_frame(
         return (RepaintOutcome::Failed, false);
     };
     let mut elements = Vec::new();
-    if let Some(pointer) = state.seat.get_pointer() {
+    if let Some(pointer) = state.seat.get_pointer().filter(|_| !state.safe_mode.is_on()) {
         let pointer_loc = pointer.current_location();
         let margin = 128.0;
         let near_output = pointer_loc.x >= output_geometry.loc.x as f64 - margin

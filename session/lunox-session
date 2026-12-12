@@ -13,4 +13,111 @@ shell="${LUSHELL_BIN:-lushell}"
 command -v "$compositor" >/dev/null || compositor=lucompositor
 command -v "$shell" >/dev/null || shell=lushell
 
-exec "$compositor" --command "$shell"
+export QT_WAYLAND_RECONNECT=1
+if [ -z "$LUNOX_WAYLAND_SOCKET_FD" ]; then
+    exec "$compositor" --hold-socket "$0" "$@"
+fi
+
+runtime="${XDG_RUNTIME_DIR:-/tmp}/lunox"
+mkdir -p "$runtime"
+report="$runtime/crash-report.txt"
+restart_code=75
+
+clean_leftovers() {
+    rm -rf "${XDG_RUNTIME_DIR:-/tmp}"/lucompositor-schemas-* \
+        "${XDG_RUNTIME_DIR:-/tmp}"/lushell-schemas-* \
+        "${XDG_RUNTIME_DIR:-/tmp}"/wayland-*.frames.sock \
+        "${XDG_CACHE_HOME:-$HOME/.cache}/lunox" \
+        "$runtime/panic.txt"
+}
+
+write_report() {
+    local pid="$1" status="$2" mode="$3" started="$4"
+    for _ in 1 2 3 4 5 6; do
+        coredumpctl --no-pager list "$pid" >/dev/null 2>&1 && break
+        sleep 0.5
+    done
+    {
+        echo "Lunox crash report"
+        echo "Mode: $mode"
+        echo "Exit status: $status"
+        echo "Time: $(date '+%Y-%m-%d %H:%M:%S %Z')"
+        echo "Version: $("$compositor" --version 2>/dev/null || echo unknown)"
+        echo
+        if [ -r "$runtime/panic.txt" ]; then
+            echo "== Panic"
+            cat "$runtime/panic.txt"
+            echo
+        fi
+        echo "== Log since start"
+        journalctl --no-pager -o short-precise -b --since "@$started" 2>/dev/null | tail -n 400
+        echo
+        echo "== Core dump"
+        coredumpctl --no-pager info "$pid" 2>/dev/null | head -n 200
+        echo
+        echo "--------------------------------------------------------------"
+        echo
+    } >> "$report" 2>&1
+}
+
+mode=normal
+crashes=0
+backoff=5
+healthy_seconds=60
+safe_after=3
+log_out_after=5
+: > "$report"
+while true; do
+    started="$(date +%s)"
+    rm -f "$runtime/panic.txt"
+    case "$mode" in
+        normal) "$compositor" --command "$shell" & ;;
+        safe) "$compositor" --safe-mode & ;;
+        minimal) "$compositor" --safe-mode=minimal & ;;
+    esac
+    pid=$!
+    wait "$pid"
+    status=$?
+    ran=$(( $(date +%s) - started ))
+
+    if [ "$status" -eq 0 ]; then
+        exit 0
+    fi
+    if [ "$status" -eq "$restart_code" ]; then
+        clean_leftovers
+        mode=normal
+        backoff=5
+        continue
+    fi
+
+    if [ "$mode" = normal ] && [ "$ran" -ge "$healthy_seconds" ]; then
+        crashes=0
+        : > "$report"
+    fi
+    crashes=$(( crashes + 1 ))
+    write_report "$pid" "$status" "$mode" "$started"
+    export LUNOX_CRASH_STATUS="$status"
+    export LUNOX_CRASH_REPORT="$report"
+    export LUNOX_CRASH_COUNT="$crashes"
+
+    case "$mode" in
+        normal)
+            if [ "$crashes" -ge "$safe_after" ]; then
+                mode=safe
+            else
+                sleep 1
+            fi
+            ;;
+        safe | minimal)
+            if [ "$crashes" -ge "$log_out_after" ]; then
+                exit 0
+            fi
+            if [ "$mode" = safe ]; then
+                mode=minimal
+            else
+                sleep "$backoff"
+                backoff=$(( backoff * 2 > 60 ? 60 : backoff * 2 ))
+            fi
+            ;;
+    esac
+done

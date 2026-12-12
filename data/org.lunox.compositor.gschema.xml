@@ -98,6 +98,17 @@
       <summary>Enable workspaces</summary>
       <description>When disabled, all windows share a single desktop: workspace switching shortcuts are ignored and the taskbar hides its workspace switcher.</description>
     </key>
+    <key name="debug-crash" type="s">
+      <choices>
+        <choice value="none"/>
+        <choice value="panic"/>
+        <choice value="abort"/>
+        <choice value="freeze"/>
+      </choices>
+      <default>'none'</default>
+      <summary>Crash Lunox on purpose, for testing safe mode</summary>
+      <description>Setting panic, abort or freeze makes Lunox fail that way at once: an internal error, an instant crash with a core dump, or a hang that the watchdog stops after 10 seconds. The key resets itself to none first, so the next start is normal.</description>
+    </key>
     <key name="lock-command" type="as">
       <default>[]</default>
       <summary>Lock screen program</summary>
