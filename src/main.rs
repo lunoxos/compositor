@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     state.start_gtk_frames();
 
     if owns_session {
-        state.import_session_environment();
+        state.start_systemd_session();
         state.run_autostart();
     }
 
@@ -79,6 +79,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.restore_clipboard_if_orphaned();
         state.run_redraw_hook();
     })?;
+
+    if owns_session {
+        state.stop_systemd_session();
+    }
 
     drop(state);
     drop(event_loop);

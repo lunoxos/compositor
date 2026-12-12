@@ -1,4 +1,7 @@
-use super::{ChildEnvironment, TERMINALS, parse_initial_command, run_first_available};
+use super::{
+    ACTIVATION_ENVIRONMENT, ChildEnvironment, SESSION_START_SCRIPT, TERMINALS, parse_initial_command,
+    run_first_available,
+};
 use std::{ffi::OsString, io, process::Command};
 
 fn args(values: &[&str]) -> Vec<OsString> {
@@ -110,4 +113,50 @@ fn changing_the_cursor_theme_overwrites_the_old_value_for_new_apps() {
     environment.set("XCURSOR_THEME", "Adwaita");
     environment.set("XCURSOR_THEME", "Bibata");
     assert_eq!(environment.get("XCURSOR_THEME"), Some("Bibata"));
+}
+
+fn fake_tools(names: &[&str]) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("lunox-session-test-{}-{}", std::process::id(), names.join("-")));
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("calls.log");
+    for name in names {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\necho \"{name} $*\" >> '{}'\n", log.display())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    (dir, log)
+}
+
+fn run_session_start(dir: &std::path::Path) {
+    let status = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(SESSION_START_SCRIPT)
+        .arg("lunox-session")
+        .args(ACTIVATION_ENVIRONMENT)
+        .env("PATH", dir)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn login_hands_the_display_to_systemd_and_dbus_then_starts_the_graphical_session() {
+    let (dir, log) = fake_tools(&["dbus-update-activation-environment", "systemctl"]);
+    run_session_start(&dir);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = calls.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].starts_with("dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY"));
+    assert_eq!(lines[1], "systemctl --user start lunox-session.target");
+}
+
+#[test]
+fn without_the_dbus_tool_the_display_still_reaches_systemd() {
+    let (dir, log) = fake_tools(&["systemctl"]);
+    run_session_start(&dir);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = calls.lines().collect();
+    assert!(lines[0].starts_with("systemctl --user import-environment WAYLAND_DISPLAY DISPLAY"));
+    assert_eq!(lines[1], "systemctl --user start lunox-session.target");
 }

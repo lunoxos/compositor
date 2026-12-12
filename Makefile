@@ -5,6 +5,7 @@ DATADIR ?= $(PREFIX)/share
 SCHEMA_DIR ?= $(DATADIR)/glib-2.0/schemas
 SESSION_DIR ?= $(DATADIR)/wayland-sessions
 PORTAL_DIR ?= $(DATADIR)/xdg-desktop-portal
+SYSTEMD_USER_DIR ?= $(PREFIX)/lib/systemd/user
 CARGO ?= cargo
 LUSHELL_DIR ?= $(abspath $(CURDIR)/../shell)
 DEV_ROOT ?= $(abspath $(CURDIR)/..)
@@ -47,6 +48,7 @@ install:
 		session/lunox.desktop > '$(DESTDIR)$(SESSION_DIR)/lunox.desktop'
 	chmod 644 '$(DESTDIR)$(SESSION_DIR)/lunox.desktop'
 	install -Dm644 session/lunox-portals.conf '$(DESTDIR)$(PORTAL_DIR)/lunox-portals.conf'
+	install -Dm644 session/lunox-session.target '$(DESTDIR)$(SYSTEMD_USER_DIR)/lunox-session.target'
 	install -d '$(DESTDIR)$(SCHEMA_DIR)'
 	install -m644 $(SCHEMA_FILES) '$(DESTDIR)$(SCHEMA_DIR)/'
 	@if [ -z '$(DESTDIR)' ]; then glib-compile-schemas '$(SCHEMA_DIR)'; fi
@@ -66,6 +68,7 @@ uninstall:
 	rm -f '$(DESTDIR)$(BINDIR)/lucompositor' '$(DESTDIR)$(BINDIR)/lushell' '$(DESTDIR)$(BINDIR)/lunox-frames' '$(DESTDIR)$(BINDIR)/lunox-session'
 	rm -f '$(DESTDIR)$(SESSION_DIR)/lunox.desktop'
 	rm -f '$(DESTDIR)$(PORTAL_DIR)/lunox-portals.conf'
+	rm -f '$(DESTDIR)$(SYSTEMD_USER_DIR)/lunox-session.target'
 	for schema in $(notdir $(SCHEMA_FILES)); do rm -f '$(DESTDIR)$(SCHEMA_DIR)/'"$$schema"; done
 	@if [ -z '$(DESTDIR)' ]; then glib-compile-schemas '$(SCHEMA_DIR)'; fi
 

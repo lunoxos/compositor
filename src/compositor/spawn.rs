@@ -30,7 +30,11 @@ const TERMINALS: &[(&str, &[&str])] = &[
     ("weston-terminal", &[]),
 ];
 
-const ACTIVATION_ENVIRONMENT: &[&str] = &[
+pub(crate) const SESSION_TARGET: &str = "lunox-session.target";
+
+pub(crate) const SESSION_START_SCRIPT: &str = "if command -v dbus-update-activation-environment >/dev/null 2>&1; then dbus-update-activation-environment --systemd \"$@\"; else systemctl --user import-environment \"$@\"; fi; systemctl --user start lunox-session.target";
+
+pub(crate) const ACTIVATION_ENVIRONMENT: &[&str] = &[
     "WAYLAND_DISPLAY",
     "DISPLAY",
     "XCURSOR_THEME",
@@ -148,11 +152,34 @@ impl Lucompositor {
         }
     }
 
-    pub fn import_session_environment(&mut self) {
-        let mut command = self.command("dbus-update-activation-environment");
-        command.arg("--systemd").args(ACTIVATION_ENVIRONMENT);
-        if let Err(error) = self.launch(command, "dbus-update-activation-environment".into()) {
-            tracing::warn!(%error, "could not run dbus-update-activation-environment");
+    pub fn start_systemd_session(&mut self) {
+        let mut command = self.command("sh");
+        command
+            .arg("-c")
+            .arg(SESSION_START_SCRIPT)
+            .arg("lunox-session")
+            .args(ACTIVATION_ENVIRONMENT);
+        if let Err(error) = self.launch(command, SESSION_TARGET.into()) {
+            tracing::warn!(%error, "could not start the systemd user session");
+        }
+    }
+
+    pub fn stop_systemd_session(&self) {
+        let steps: [&[&str]; 2] = [
+            &["--user", "--no-block", "stop", SESSION_TARGET],
+            &["--user", "unset-environment"],
+        ];
+        for (index, step) in steps.iter().enumerate() {
+            let mut command = std::process::Command::new("systemctl");
+            command.args(*step);
+            if index == 1 {
+                command.args(ACTIVATION_ENVIRONMENT);
+            }
+            match command.status() {
+                Ok(status) if status.success() => {}
+                Ok(status) => tracing::warn!(%status, ?step, "systemctl could not end the session cleanly"),
+                Err(error) => tracing::warn!(%error, "could not run systemctl"),
+            }
         }
     }
 }
