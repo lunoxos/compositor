@@ -15,7 +15,7 @@ use crate::{
     compositor::Lucompositor,
     core::{
         input::{clamp_pointer_to_outputs, output_geometries},
-        window::grabs::resize_grab::ResizeEdge,
+        window::{grabs::resize_grab::ResizeEdge, managed_surface},
     },
 };
 
@@ -131,12 +131,19 @@ impl Lucompositor {
         );
         pointer.frame(self);
 
+        let over_compositor_area = new_under.is_none();
         match new_under {
             Some((surface, origin)) => {
                 self.activate_pointer_constraint(&surface, &pointer, location - origin)
             }
             None => self.show_compositor_cursor(location, &pointer),
         }
+        self.decoration_hover = if over_compositor_area && !pointer.is_grabbed() && !self.is_locked() {
+            self.titlebar_button_at(location)
+                .and_then(|(window, button)| managed_surface(&window).map(|surface| (surface, button)))
+        } else {
+            None
+        };
     }
 
     pub(crate) fn activate_pointer_constraint(

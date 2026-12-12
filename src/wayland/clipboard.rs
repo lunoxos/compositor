@@ -23,6 +23,8 @@ use smithay::{
     },
 };
 
+use smithay::xwayland::{X11Surface, X11Wm};
+
 use crate::compositor::Lucompositor;
 
 pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -111,16 +113,23 @@ pub fn capturable_mime_types(mime_types: &[String]) -> Vec<String> {
     result
 }
 
+fn offer_selection_to_x11(xwm: &mut X11Wm, target: SelectionTarget, mime_types: Option<Vec<String>>) {
+    if let Err(error) = xwm.new_selection(target, mime_types) {
+        tracing::debug!(?error, ?target, "failed to offer a selection to X11 apps");
+    }
+    if let Err(error) = xwm.update_stacking_order_upwards(std::iter::empty::<&X11Surface>()) {
+        tracing::debug!(?error, "failed to send the selection change to Xwayland");
+    }
+}
+
 impl Lucompositor {
     pub(crate) fn wayland_selection_changed(
         &mut self,
         target: SelectionTarget,
         mime_types: Option<Vec<String>>,
     ) {
-        if let Some(xwm) = self.xwm.as_mut()
-            && let Err(error) = xwm.new_selection(target, mime_types.clone())
-        {
-            tracing::debug!(?error, ?target, "failed to offer a Wayland selection to X11 apps");
+        if let Some(xwm) = self.xwm.as_mut() {
+            offer_selection_to_x11(xwm, target, mime_types.clone());
         }
         let owner = if mime_types.is_some() {
             ClipboardOwner::Wayland
@@ -387,10 +396,8 @@ impl Lucompositor {
             CompositorSelection::Kept(data),
         );
         self.clipboard.owner = ClipboardOwner::Compositor;
-        if let Some(xwm) = self.xwm.as_mut()
-            && let Err(error) = xwm.new_selection(SelectionTarget::Clipboard, Some(mime_types.clone()))
-        {
-            tracing::debug!(?error, "failed to offer the kept clipboard to X11 apps");
+        if let Some(xwm) = self.xwm.as_mut() {
+            offer_selection_to_x11(xwm, SelectionTarget::Clipboard, Some(mime_types.clone()));
         }
         tracing::info!(?mime_types, "kept clipboard contents after the source app went away");
     }

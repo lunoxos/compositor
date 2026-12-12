@@ -250,36 +250,65 @@ mod x11_bridge {
     }
 
     #[test]
-    #[ignore = "needs Xwayland, xclip and xeyes: cargo test x11_bridge -- --ignored"]
-    fn text_copied_in_a_wayland_app_pastes_in_a_focused_x11_app() {
+    #[ignore = "needs Xwayland and xclip: cargo test x11_bridge -- --ignored"]
+    fn a_vm_clipboard_agent_on_x11_sees_copies_from_a_focused_wayland_app() {
         let (mut event_loop, mut state, _guard, display) = with_xwayland();
         let mut wayland_app = focused_app(&mut event_loop, &mut state);
         wayland_app.copy(&mut event_loop, &mut state, &["text/plain;charset=utf-8"], b"copied in Wayland");
-
-        let x11_window = Command::new("xeyes")
-            .env("DISPLAY", &display)
-            .spawn()
-            .expect("xeyes is installed");
-        assert!(
-            dispatch_until(&mut event_loop, &mut state, &mut [&mut wayland_app], |state, _| {
-                state.space.elements().any(|window| window.x11_surface().is_some())
-            }),
-            "the X11 window never mapped"
-        );
+        assert!(state.space.elements().all(|window| window.x11_surface().is_none()));
 
         let mut reader = xclip(&display, &["-o", "-t", "UTF8_STRING"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .unwrap();
+            .expect("xclip is installed");
         let mut finished = false;
         dispatch_until(&mut event_loop, &mut state, &mut [&mut wayland_app], |_, _| {
             finished = matches!(reader.try_wait(), Ok(Some(_)));
             finished
         });
         let output = reader.wait_with_output().unwrap();
-        stop(x11_window);
         assert!(finished, "xclip never finished reading the clipboard");
         assert_eq!(output.stdout, b"copied in Wayland");
+    }
+
+    #[test]
+    #[ignore = "needs Xwayland: cargo test x11_bridge -- --ignored"]
+    fn x11_clipboard_agents_are_told_immediately_when_a_wayland_app_copies() {
+        use smithay::reexports::x11rb::{
+            self,
+            connection::Connection,
+            protocol::{
+                Event,
+                xfixes::{self, ConnectionExt as _},
+                xproto::ConnectionExt as _,
+            },
+        };
+
+        let (mut event_loop, mut state, _guard, display) = with_xwayland();
+        let (agent, screen) = x11rb::connect(Some(&display)).expect("connect to Xwayland");
+        let root = agent.setup().roots[screen].root;
+        agent.xfixes_query_version(5, 0).unwrap().reply().unwrap();
+        let clipboard = agent.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
+        agent
+            .xfixes_select_selection_input(root, clipboard, xfixes::SelectionEventMask::SET_SELECTION_OWNER)
+            .unwrap();
+        agent.flush().unwrap();
+
+        let mut wayland_app = focused_app(&mut event_loop, &mut state);
+        wayland_app.copy(&mut event_loop, &mut state, &["text/plain;charset=utf-8"], b"copied in Wayland");
+
+        let mut notified = false;
+        dispatch_until(&mut event_loop, &mut state, &mut [&mut wayland_app], |_, _| {
+            while let Ok(Some(event)) = agent.poll_for_event() {
+                if let Event::XfixesSelectionNotify(event) = event
+                    && event.selection == clipboard
+                {
+                    notified = true;
+                }
+            }
+            notified
+        });
+        assert!(notified, "the X11 side was never told that the clipboard changed");
     }
 }

@@ -3,12 +3,14 @@ use std::{
     ffi::OsString,
     io,
     process::{Child, Command, Stdio},
+    time::Duration,
 };
 
 use smithay::reexports::{
     calloop::{
         LoopHandle, PostAction,
         generic::Generic,
+        timer::{TimeoutAction, Timer},
         Interest, Mode,
     },
     rustix::process::{Pid, PidfdFlags, pidfd_open},
@@ -77,6 +79,7 @@ pub fn parse_initial_command(args: impl IntoIterator<Item = OsString>) -> Option
 }
 
 fn run_first_available(
+    purpose: &str,
     programs: &[(&str, &[&str])],
     mut launch: impl FnMut(&str, &[&str]) -> io::Result<()>,
 ) -> bool {
@@ -85,18 +88,18 @@ fn run_first_available(
             Ok(()) => return true,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
-                tracing::error!(%error, program, "failed to launch terminal");
+                tracing::error!(%error, program, purpose, "failed to launch program");
                 return false;
             }
         }
     }
     let names: Vec<_> = programs.iter().map(|(program, _)| *program).collect();
-    tracing::error!("no terminal emulator found (tried {})", names.join(", "));
+    tracing::warn!(purpose, "no program installed for this (tried {})", names.join(", "));
     false
 }
 
 impl Lucompositor {
-    fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+    pub(crate) fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);
         self.child_environment.apply(&mut command);
         command.stdin(Stdio::null());
@@ -110,9 +113,17 @@ impl Lucompositor {
     }
 
     pub fn spawn_terminal(&mut self) {
-        run_first_available(TERMINALS, |program, args| {
+        run_first_available("terminal", TERMINALS, |program, args| {
             let mut command = self.command(program);
             command.args(args);
+            self.launch(command, program.to_string())
+        });
+    }
+
+    pub(crate) fn run_hardware_command(&mut self, purpose: &str, programs: &[(&str, &[&str])]) {
+        run_first_available(purpose, programs, |program, args| {
+            let mut command = self.command(program);
+            command.args(args).stdout(Stdio::null()).stderr(Stdio::null());
             self.launch(command, program.to_string())
         });
     }
@@ -146,24 +157,43 @@ impl Lucompositor {
     }
 }
 
-fn reap_when_exited(handle: &LoopHandle<'static, Lucompositor>, mut child: Child, label: String) {
+fn reap_when_exited(handle: &LoopHandle<'static, Lucompositor>, child: Child, label: String) {
+    watch_child(handle, child, move |_, status| report_exit(&label, status));
+}
+
+pub(crate) fn watch_child(
+    handle: &LoopHandle<'static, Lucompositor>,
+    mut child: Child,
+    on_exit: impl FnOnce(&mut Lucompositor, io::Result<std::process::ExitStatus>) + 'static,
+) {
+    let mut on_exit = Some(on_exit);
     let pidfd = match pidfd_open(Pid::from_child(&child), PidfdFlags::empty()) {
         Ok(fd) => fd,
         Err(error) => {
-            tracing::debug!(%error, "pidfd_open failed; reaping child on a thread");
-            std::thread::spawn(move || report_exit(&label, child.wait()));
+            tracing::debug!(%error, "pidfd_open failed; checking the child once a second");
+            let timer = Timer::from_duration(Duration::from_secs(1));
+            let result = handle.insert_source(timer, move |_, _, state| match child.try_wait() {
+                Ok(None) => TimeoutAction::ToDuration(Duration::from_secs(1)),
+                finished => {
+                    if let Some(on_exit) = on_exit.take() {
+                        on_exit(state, finished.map(|status| status.unwrap_or_default()));
+                    }
+                    TimeoutAction::Drop
+                }
+            });
+            if let Err(error) = result {
+                tracing::warn!(error = %error.error, "could not watch child process for exit");
+            }
             return;
         }
     };
     let source = Generic::new(pidfd, Interest::READ, Mode::Level);
-    let result = handle.insert_source(source, move |_, _, _| match child.try_wait() {
-        Ok(Some(status)) => {
-            report_exit(&label, Ok(status));
-            Ok(PostAction::Remove)
-        }
+    let result = handle.insert_source(source, move |_, _, state| match child.try_wait() {
         Ok(None) => Ok(PostAction::Continue),
-        Err(error) => {
-            report_exit(&label, Err(error));
+        finished => {
+            if let Some(on_exit) = on_exit.take() {
+                on_exit(state, finished.map(|status| status.unwrap_or_default()));
+            }
             Ok(PostAction::Remove)
         }
     });

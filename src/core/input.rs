@@ -20,7 +20,7 @@ use crate::{
         pointer::resize_cursor_icon,
         window::{
             TileSide,
-            grabs::{MoveSurfaceGrab, ResizeSurfaceGrab},
+            grabs::{MoveSurfaceGrab, ResizeSurfaceGrab, TitlebarButtonGrab},
             managed_surface,
         },
     },
@@ -29,6 +29,7 @@ use crate::{
 impl Lucompositor {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         self.idle_notifier_state.notify_activity(&self.seat);
+        self.note_user_activity();
         match event {
             InputEvent::Keyboard { event, .. } => {
                 self.restore_configured_keymap();
@@ -51,6 +52,7 @@ impl Lucompositor {
                         if state.shortcut_keys.contains(&keycode) {
                             if key_state == KeyState::Released {
                                 state.shortcut_keys.remove(&keycode);
+                                state.stop_media_key_repeat(Some(keycode));
                                 if state.switcher_should_commit(modifiers) {
                                     state.commit_window_switcher();
                                 }
@@ -74,10 +76,6 @@ impl Lucompositor {
                             return FilterResult::Intercept(());
                         }
 
-                        if state.is_locked() {
-                            return FilterResult::Forward;
-                        }
-
                         if key_state == KeyState::Pressed
                             && let Some((shortcut, binding)) = bindings
                                 .find_entry(
@@ -99,9 +97,21 @@ impl Lucompositor {
                                     })
                                 })
                         {
+                            if state.is_locked() && !binding.allowed_while_locked() {
+                                return FilterResult::Forward;
+                            }
                             state.shortcut_keys.insert(keycode);
                             state.run_binding(binding, Some(shortcut));
+                            if let Binding::Action(action) = binding
+                                && action.repeats_while_held()
+                            {
+                                state.start_media_key_repeat(keycode, *action);
+                            }
                             return FilterResult::Intercept(());
+                        }
+
+                        if state.is_locked() {
+                            return FilterResult::Forward;
                         }
 
                         if state.is_window_switcher_open() && key_state == KeyState::Pressed {
@@ -234,10 +244,18 @@ impl Lucompositor {
                     pointer.set_grab(self, grab, serial, Focus::Clear);
                     self.show_grab_cursor(resize_cursor_icon(edges));
                 } else if let Some((window, titlebar_button)) = press_on_decoration
+                    .filter(|_| button == BTN_LEFT)
                     .and_then(|location| self.titlebar_button_at(location))
                 {
                     self.focus_window_from_pointer(window.clone(), serial);
-                    self.activate_titlebar_button(&window, titlebar_button);
+                    let location = pointer.current_location();
+                    let start_data = GrabStartData {
+                        focus: None,
+                        button,
+                        location,
+                    };
+                    let grab = TitlebarButtonGrab::start(self, start_data, window, titlebar_button);
+                    pointer.set_grab(self, grab, serial, Focus::Clear);
                 } else if let Some((window, location)) = press_on_decoration
                     .and_then(|location| {
                         self.titlebar_window_at(location)
@@ -325,6 +343,11 @@ impl Lucompositor {
                 pointer.axis(self, frame);
                 pointer.frame(self);
             }
+            InputEvent::TouchDown { event, .. } => self.on_touch_down::<I>(event),
+            InputEvent::TouchMotion { event, .. } => self.on_touch_motion::<I>(event),
+            InputEvent::TouchUp { event, .. } => self.on_touch_up::<I>(event),
+            InputEvent::TouchFrame { .. } => self.on_touch_frame(),
+            InputEvent::TouchCancel { .. } => self.on_touch_cancel(),
             _ => {}
         }
     }
@@ -334,6 +357,9 @@ impl Lucompositor {
             Binding::Command(command) => return self.spawn_shell_command(command),
             Binding::Action(action) => action,
         };
+        if let Some(programs) = action.hardware_commands() {
+            return self.run_hardware_command(action.key(), programs);
+        }
         let focused = focused_window_surface(self);
         match action {
             Action::Terminal => self.spawn_terminal(),
@@ -383,7 +409,60 @@ impl Lucompositor {
                     self.move_window_to_workspace(&surface, *index as usize);
                 }
             }
+            _ => {}
         }
+    }
+}
+
+pub(crate) const MAX_MEDIA_KEY_REPEATS: u32 = 40;
+
+pub(crate) fn media_key_repeat_timing(delay_ms: i32, rate_per_second: i32) -> Option<(std::time::Duration, std::time::Duration)> {
+    if delay_ms <= 0 || rate_per_second <= 0 {
+        return None;
+    }
+    Some((
+        std::time::Duration::from_millis(delay_ms as u64),
+        std::time::Duration::from_micros(1_000_000 / rate_per_second as u64),
+    ))
+}
+
+impl Lucompositor {
+    pub(crate) fn start_media_key_repeat(&mut self, keycode: smithay::input::keyboard::Keycode, action: Action) {
+        self.stop_media_key_repeat(None);
+        let Some(programs) = action.hardware_commands() else {
+            return;
+        };
+        let Some((delay, interval)) =
+            media_key_repeat_timing(self.applied_keyboard.repeat_delay, self.applied_keyboard.repeat_rate)
+        else {
+            return;
+        };
+        let mut repeats = 0;
+        let timer = smithay::reexports::calloop::timer::Timer::from_duration(delay);
+        let inserted = self.handle.insert_source(timer, move |_, _, state| {
+            repeats += 1;
+            state.run_hardware_command(action.key(), programs);
+            if repeats >= MAX_MEDIA_KEY_REPEATS {
+                state.media_key_repeat = None;
+                return smithay::reexports::calloop::timer::TimeoutAction::Drop;
+            }
+            smithay::reexports::calloop::timer::TimeoutAction::ToDuration(interval)
+        });
+        match inserted {
+            Ok(token) => self.media_key_repeat = Some((keycode, token)),
+            Err(error) => tracing::warn!(error = %error.error, "failed to repeat a held media key"),
+        }
+    }
+
+    pub(crate) fn stop_media_key_repeat(&mut self, released: Option<smithay::input::keyboard::Keycode>) {
+        let Some((keycode, token)) = self.media_key_repeat else {
+            return;
+        };
+        if released.is_some_and(|released| released != keycode) {
+            return;
+        }
+        self.handle.remove(token);
+        self.media_key_repeat = None;
     }
 }
 

@@ -15,7 +15,7 @@ use crate::{
         settings::TitlebarButton,
         window::{
             decoration::{
-                decoration_titlebar, resize_edge_at, uses_server_side_decorations,
+                decoration_frame, decoration_titlebar, resize_edge_at, uses_server_side_decorations,
                 window_frame_size, window_inset,
             },
             geometry::window_center,
@@ -184,6 +184,19 @@ impl Lucompositor {
             .cloned()
     }
 
+    pub(crate) fn decoration_contains(&self, window: &Window, pos: Point<f64, Logical>) -> bool {
+        let Some(surface) = managed_surface(window) else {
+            return false;
+        };
+        if self.fullscreen_windows.contains_key(&surface) || !uses_server_side_decorations(window) {
+            return false;
+        }
+        let Some(content) = self.space.element_geometry(window) else {
+            return false;
+        };
+        decoration_frame(content).to_f64().contains(pos) || resize_edge_at(content, pos).is_some()
+    }
+
     pub(crate) fn titlebar_window_at(&self, pos: Point<f64, Logical>) -> Option<Window> {
         self.space
             .elements()
@@ -238,7 +251,18 @@ impl Lucompositor {
                 return None;
             }
             let content = self.space.element_geometry(window)?;
-            let layout = titlebar_layout(decoration_titlebar(content), &settings);
+            let titlebar = decoration_titlebar(content);
+            if let Some(buttons) = self.gtk_frames.buttons_for(&surface) {
+                return buttons
+                    .iter()
+                    .find(|(_, rect)| {
+                        Rectangle::new(rect.loc + titlebar.loc, rect.size)
+                            .to_f64()
+                            .contains(pos)
+                    })
+                    .map(|(button, _)| (window.clone(), *button));
+            }
+            let layout = titlebar_layout(titlebar, &settings);
             layout
                 .buttons
                 .iter()
@@ -419,8 +443,10 @@ impl Lucompositor {
             None
         };
         if let Some(window) = self.window_for_surface(wl_surface) {
+            self.animate_close(&window);
             self.space.unmap_elem(&window);
         }
+        self.forget_window_animations(wl_surface);
         self.pending_placement.remove(wl_surface);
         self.maximized_windows.remove(wl_surface);
         self.tiled_windows.remove(wl_surface);

@@ -85,10 +85,19 @@ pub(crate) enum Action {
     SwitchWorkspaceNext,
     SwitchWorkspace(u8),
     MoveToWorkspace(u8),
+    VolumeUp,
+    VolumeDown,
+    VolumeMute,
+    MicMute,
+    BrightnessUp,
+    BrightnessDown,
+    MediaPlayPause,
+    MediaNext,
+    MediaPrevious,
 }
 
 impl Action {
-    pub(crate) const ALL: [Action; 31] = [
+    pub(crate) const ALL: [Action; 40] = [
         Action::Terminal,
         Action::Quit,
         Action::CloseWindow,
@@ -120,6 +129,15 @@ impl Action {
         Action::MoveToWorkspace(6),
         Action::MoveToWorkspace(7),
         Action::MoveToWorkspace(8),
+        Action::VolumeUp,
+        Action::VolumeDown,
+        Action::VolumeMute,
+        Action::MicMute,
+        Action::BrightnessUp,
+        Action::BrightnessDown,
+        Action::MediaPlayPause,
+        Action::MediaNext,
+        Action::MediaPrevious,
     ];
 
     pub(crate) fn key(self) -> &'static str {
@@ -139,7 +157,56 @@ impl Action {
             Action::SwitchWorkspaceNext => "switch-workspace-next",
             Action::SwitchWorkspace(index) => SWITCH_WORKSPACE_KEYS[index as usize],
             Action::MoveToWorkspace(index) => MOVE_TO_WORKSPACE_KEYS[index as usize],
+            Action::VolumeUp => "volume-up",
+            Action::VolumeDown => "volume-down",
+            Action::VolumeMute => "volume-mute",
+            Action::MicMute => "mic-mute",
+            Action::BrightnessUp => "brightness-up",
+            Action::BrightnessDown => "brightness-down",
+            Action::MediaPlayPause => "media-play-pause",
+            Action::MediaNext => "media-next",
+            Action::MediaPrevious => "media-previous",
         }
+    }
+
+    pub(crate) fn repeats_while_held(self) -> bool {
+        matches!(
+            self,
+            Action::VolumeUp | Action::VolumeDown | Action::BrightnessUp | Action::BrightnessDown
+        )
+    }
+
+    pub(crate) fn hardware_commands(self) -> Option<&'static [(&'static str, &'static [&'static str])]> {
+        Some(match self {
+            Action::VolumeUp => &[
+                ("wpctl", &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"]),
+                ("pactl", &["set-sink-volume", "@DEFAULT_SINK@", "+5%"]),
+            ],
+            Action::VolumeDown => &[
+                ("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"]),
+                ("pactl", &["set-sink-volume", "@DEFAULT_SINK@", "-5%"]),
+            ],
+            Action::VolumeMute => &[
+                ("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]),
+                ("pactl", &["set-sink-mute", "@DEFAULT_SINK@", "toggle"]),
+            ],
+            Action::MicMute => &[
+                ("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"]),
+                ("pactl", &["set-source-mute", "@DEFAULT_SOURCE@", "toggle"]),
+            ],
+            Action::BrightnessUp => &[
+                ("brightnessctl", &["set", "5%+"]),
+                ("light", &["-A", "5"]),
+            ],
+            Action::BrightnessDown => &[
+                ("brightnessctl", &["--min-value=1", "set", "5%-"]),
+                ("light", &["-U", "5"]),
+            ],
+            Action::MediaPlayPause => &[("playerctl", &["play-pause"])],
+            Action::MediaNext => &[("playerctl", &["next"])],
+            Action::MediaPrevious => &[("playerctl", &["previous"])],
+            _ => return None,
+        })
     }
 }
 
@@ -147,6 +214,12 @@ impl Action {
 pub(crate) enum Binding {
     Action(Action),
     Command(String),
+}
+
+impl Binding {
+    pub(crate) fn allowed_while_locked(&self) -> bool {
+        matches!(self, Binding::Action(action) if action.hardware_commands().is_some())
+    }
 }
 
 pub(crate) struct CustomKeybinding {

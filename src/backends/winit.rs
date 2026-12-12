@@ -52,7 +52,8 @@ pub fn init_winit(
     event_loop: &mut EventLoop<Lucompositor>,
     state: &mut Lucompositor,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (backend, winit) = winit::init()?;
+    let (mut backend, winit) = winit::init()?;
+    state.renderer_context = Some(smithay::backend::renderer::Renderer::context_id(backend.renderer()));
 
     let mode = Mode {
         size: backend.window_size(),
@@ -148,7 +149,10 @@ fn render_winit_frame(runtime: &mut WinitRuntime, state: &mut Lucompositor) {
         return;
     };
     let fullscreen_space = state.fullscreen_space_for_output(output);
-    let clear_color = frame_clear_color(fullscreen_space.is_some(), state.settings.fallback_color());
+    let clear_color = frame_clear_color(
+        fullscreen_space.is_some() || state.screen_blanked,
+        state.settings.fallback_color(),
+    );
     let damage = {
         let (renderer, mut framebuffer) = match backend.bind() {
             Ok(bound) => bound,
@@ -157,7 +161,7 @@ fn render_winit_frame(runtime: &mut WinitRuntime, state: &mut Lucompositor) {
                 return;
             }
         };
-        let cursor_elements = if let Some(pointer) = state.seat.get_pointer() {
+        let cursor_elements = if let Some(pointer) = state.seat.get_pointer().filter(|_| !state.screen_blanked) {
             match render_cursor_elements(
                 renderer,
                 &mut state.cursor_manager,

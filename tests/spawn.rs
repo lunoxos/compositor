@@ -8,7 +8,7 @@ fn args(values: &[&str]) -> Vec<OsString> {
 #[test]
 fn terminal_shortcut_skips_terminals_that_are_not_installed() {
     let mut tried = Vec::new();
-    let launched = run_first_available(&[("a", &[]), ("b", &[]), ("c", &[]), ("d", &[])], |program, _| {
+    let launched = run_first_available("test", &[("a", &[]), ("b", &[]), ("c", &[]), ("d", &[])], |program, _| {
         tried.push(program.to_string());
         if program == "c" {
             Ok(())
@@ -23,7 +23,7 @@ fn terminal_shortcut_skips_terminals_that_are_not_installed() {
 #[test]
 fn terminal_shortcut_does_not_open_a_second_terminal_when_the_first_one_is_broken() {
     let mut tried = 0;
-    let launched = run_first_available(&[("a", &[]), ("b", &[])], |_, _| {
+    let launched = run_first_available("test", &[("a", &[]), ("b", &[])], |_, _| {
         tried += 1;
         Err(io::ErrorKind::PermissionDenied.into())
     });
@@ -33,7 +33,7 @@ fn terminal_shortcut_does_not_open_a_second_terminal_when_the_first_one_is_broke
 
 #[test]
 fn terminal_shortcut_reports_failure_when_no_terminal_is_installed() {
-    let launched = run_first_available(&[("a", &[]), ("b", &[])], |_, _| {
+    let launched = run_first_available("test", &[("a", &[]), ("b", &[])], |_, _| {
         Err(io::ErrorKind::NotFound.into())
     });
     assert!(!launched);
@@ -42,7 +42,7 @@ fn terminal_shortcut_reports_failure_when_no_terminal_is_installed() {
 #[test]
 fn terminal_shortcut_passes_each_terminals_own_arguments() {
     let mut launched = None;
-    run_first_available(&[("term", &["--new-window"])], |program, args| {
+    run_first_available("test", &[("term", &["--new-window"])], |program, args| {
         launched = Some((
             program.to_string(),
             args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),

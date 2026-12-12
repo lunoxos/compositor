@@ -110,3 +110,27 @@ fn games_vms_and_apps_can_find_the_pointer_and_cursor_protocols() {
         assert!(client.has_global(global), "{global} missing");
     }
 }
+
+#[test]
+fn a_titlebar_lying_over_another_window_is_grabbed_instead_of_the_window_below() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    state.attach_output(&virtual_output("eDP-1", 1920, 1080));
+    let mut client = TestClient::connect(&mut event_loop, &mut state, ClientState::default());
+    let below = client.create_toplevel(&mut event_loop, &mut state, Some(Some(ClientDecorationMode::ServerSide)));
+    client.attach_buffer(&mut event_loop, &mut state, &below, 600, 400);
+    let above = client.create_toplevel(&mut event_loop, &mut state, Some(Some(ClientDecorationMode::ServerSide)));
+    client.attach_buffer(&mut event_loop, &mut state, &above, 600, 400);
+
+    let below_window = state
+        .window_for_surface(server_toplevel(&state, &below).wl_surface())
+        .unwrap();
+    let above_window = state
+        .window_for_surface(server_toplevel(&state, &above).wl_surface())
+        .unwrap();
+    state.space.map_element(below_window.clone(), (200, 300), false);
+    state.space.map_element(above_window.clone(), (300, 500), true);
+
+    let on_upper_titlebar = Point::from((400.0, 490.0));
+    assert!(state.surface_under(on_upper_titlebar).is_none());
+    assert_eq!(state.titlebar_window_at(on_upper_titlebar), Some(above_window));
+}

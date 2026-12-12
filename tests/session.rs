@@ -141,3 +141,44 @@ fn a_video_player_keeps_the_screen_awake_until_its_last_inhibitor_goes_away() {
     assert!(!inhibitors.remove(&first));
     assert!(!inhibitors.active());
 }
+
+#[test]
+fn screens_turn_off_only_after_the_full_timeout_without_input() {
+    use super::should_blank;
+    use std::time::Duration;
+    let ten_minutes = Some(Duration::from_secs(600));
+    assert!(!should_blank(Duration::from_secs(599), ten_minutes, false, false));
+    assert!(should_blank(Duration::from_secs(600), ten_minutes, false, false));
+}
+
+#[test]
+fn a_playing_video_or_a_zero_timeout_keeps_the_screens_on() {
+    use super::should_blank;
+    use std::time::Duration;
+    let long_idle = Duration::from_secs(3600);
+    assert!(!should_blank(long_idle, Some(Duration::from_secs(600)), true, false));
+    assert!(!should_blank(long_idle, None, false, false));
+}
+
+#[test]
+fn screens_that_are_already_off_are_not_turned_off_again() {
+    use super::should_blank;
+    use std::time::Duration;
+    assert!(!should_blank(Duration::from_secs(3600), Some(Duration::from_secs(600)), false, true));
+}
+
+#[test]
+fn the_blank_timeout_follows_the_setting_and_zero_means_never() {
+    let (_event_loop, state, _guard) = Lucompositor::new_for_test();
+    assert_eq!(state.settings.screen_blank_timeout(), Some(std::time::Duration::from_secs(600)));
+    state.settings.set_uint_for_test("screen-blank-timeout", 0);
+    assert_eq!(state.settings.screen_blank_timeout(), None);
+}
+
+#[test]
+fn any_input_wakes_blanked_screens() {
+    let (_event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    state.screen_blanked = true;
+    state.note_user_activity();
+    assert!(!state.screen_blanked);
+}

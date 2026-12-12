@@ -41,6 +41,7 @@ impl CompositorHandler for Lucompositor {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        self.note_toplevel_buffer_change(surface);
         on_commit_buffer_handler::<Self>(surface);
         let preferred_scale = self.preferred_scale_for_surface(surface);
         super::fractional_scale::set_surface_preferred_scale(surface, preferred_scale);

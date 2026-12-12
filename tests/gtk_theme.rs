@@ -57,7 +57,7 @@ fn themes_without_window_manager_colors_fall_back_to_the_header_bar_and_window_c
 #[test]
 fn a_theme_without_any_known_colors_is_ignored_instead_of_drawing_garbage() {
     assert_eq!(theme_colors(&parse_define_colors("button { color: red; }")), None);
-    assert_eq!(theme_colors(&parse_define_colors("@define-color theme_bg_color shade(#fff, 0.9);")), None);
+    assert_eq!(theme_colors(&parse_define_colors("@define-color theme_bg_color frobnicate(#fff);")), None);
 }
 
 #[test]
@@ -69,7 +69,8 @@ fn every_css_color_notation_used_by_common_themes_is_understood() {
     assert_eq!(parse_color("rgba(0, 0, 255, 0.5)", &none, 0), Some([0.0, 0.0, 1.0, 0.5]));
     assert_eq!(parse_color("rgb(100%, 50%, 0%)", &none, 0), Some([1.0, 0.5, 0.0, 1.0]));
     assert_eq!(parse_color("alpha(black, 0.35)", &none, 0), Some([0.0, 0.0, 0.0, 0.35]));
-    assert_eq!(parse_color("mix(#fff, #000, 0.5)", &none, 0), None);
+    assert_eq!(parse_color("mix(#ffffff, #000000, 0.5)", &none, 0), Some([0.5, 0.5, 0.5, 1.0]));
+    assert_eq!(parse_color("frobnicate(#fff)", &none, 0), None);
     assert_eq!(parse_color("#12345", &none, 0), None);
 }
 
@@ -122,4 +123,21 @@ fn the_installed_mint_y_dark_blue_theme_gives_dark_titlebars_with_a_blue_close_b
     assert!(colors.active_bg[..3].iter().all(|channel| *channel < 0.3));
     let (close_bg, _) = colors.close_button.unwrap();
     assert!(close_bg[2] > close_bg[0]);
+}
+
+#[test]
+fn themes_that_derive_titlebar_colors_with_shade_lighter_darker_or_mix_are_understood() {
+    let none = HashMap::new();
+    let grey = parse_color("shade(#808080, 0.5)", &none, 0).unwrap();
+    assert!(close(grey, [0x80 as f32 / 255.0 * 0.5, 0x80 as f32 / 255.0 * 0.5, 0x80 as f32 / 255.0 * 0.5, 1.0]));
+    let red = parse_color("shade(#ff0000, 1.0)", &none, 0).unwrap();
+    assert!(close(red, [1.0, 0.0, 0.0, 1.0]));
+    let darker = parse_color("darker(#ff0000)", &none, 0).unwrap();
+    assert!(close(darker, [0.595, 0.105, 0.105, 1.0]), "{darker:?}");
+    let lighter = parse_color("lighter(#404040)", &none, 0).unwrap();
+    assert!(lighter[0] > 0x40 as f32 / 255.0);
+    let defines = parse_define_colors("@define-color base #2e2e33; @define-color wm_bg shade(@base, 0.8); @define-color wm_title mix(@base, white, 0.9);");
+    let colors = theme_colors(&defines).unwrap();
+    assert!(colors.active_bg[0] < 0x2e as f32 / 255.0);
+    assert!(colors.title[0] > 0.8);
 }

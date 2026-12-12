@@ -124,6 +124,42 @@
       <default>['&lt;Ctrl&gt;&lt;Alt&gt;BackSpace']</default>
       <summary>End the session</summary>
     </key>
+    <key name="volume-up" type="as">
+      <default>['XF86AudioRaiseVolume']</default>
+      <summary>Raise the output volume</summary>
+    </key>
+    <key name="volume-down" type="as">
+      <default>['XF86AudioLowerVolume']</default>
+      <summary>Lower the output volume</summary>
+    </key>
+    <key name="volume-mute" type="as">
+      <default>['XF86AudioMute']</default>
+      <summary>Mute or unmute the output</summary>
+    </key>
+    <key name="mic-mute" type="as">
+      <default>['XF86AudioMicMute']</default>
+      <summary>Mute or unmute the microphone</summary>
+    </key>
+    <key name="brightness-up" type="as">
+      <default>['XF86MonBrightnessUp']</default>
+      <summary>Raise the screen brightness</summary>
+    </key>
+    <key name="brightness-down" type="as">
+      <default>['XF86MonBrightnessDown']</default>
+      <summary>Lower the screen brightness</summary>
+    </key>
+    <key name="media-next" type="as">
+      <default>['XF86AudioNext']</default>
+      <summary>Skip to the next track</summary>
+    </key>
+    <key name="media-previous" type="as">
+      <default>['XF86AudioPrev']</default>
+      <summary>Go back to the previous track</summary>
+    </key>
+    <key name="media-play-pause" type="as">
+      <default>['XF86AudioPlay', 'XF86AudioPause']</default>
+      <summary>Play or pause media</summary>
+    </key>
     <key name="custom-list" type="as">
       <default>[]</default>
       <summary>Ids of the custom keybindings</summary>

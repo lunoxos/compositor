@@ -1,20 +1,16 @@
-use std::{collections::HashSet, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::{
         allocator::Fourcc,
-        renderer::{
-            element::{
-                Id, Kind,
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                solid::SolidColorRenderElement,
-            },
-            gles::GlesRenderer,
-            utils::CommitCounter,
-        },
+        renderer::{element::memory::MemoryRenderBuffer, utils::with_renderer_surface_state},
     },
     output::Output,
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     utils::{Buffer, Logical, Physical, Point, Rectangle, Size, Transform},
 };
 
@@ -23,9 +19,13 @@ use crate::{
     core::{
         settings::TitlebarSettings,
         window::{
-            DECORATION_BORDER_WIDTH, decoration_frame, decoration_titlebar,
-            uses_server_side_decorations,
+            decoration_frame, decoration_titlebar, uses_server_side_decorations,
         },
+    },
+    frames::{
+        animation::{BACKDROP_CHANGE, BUTTON_HOVER, BUTTON_PRESS, fade_in},
+        gtk_frames::FrameRequest,
+        gtk_shadow::{ShadowRequest, ShadowShape},
     },
     wayland::xdg_shell::toplevel_metadata,
 };
@@ -36,9 +36,69 @@ mod render;
 pub use layout::titlebar_layout;
 use layout::titlebar_text;
 
-pub enum DecorationElement {
-    Border(SolidColorRenderElement),
-    Titlebar(MemoryRenderBufferRenderElement<GlesRenderer>),
+pub use crate::frames::window_animations::DecorationPiece;
+
+pub(crate) struct Fading {
+    buffer: MemoryRenderBuffer,
+    pixels: Size<i32, Buffer>,
+    start: Instant,
+    duration: Duration,
+}
+
+impl Fading {
+    fn done(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start) >= self.duration
+    }
+
+    fn alpha(&self, now: Instant) -> f32 {
+        fade_in(self.start, self.duration, now)
+    }
+}
+
+pub(crate) struct ShownTitlebar {
+    request: FrameRequest,
+    buffer: MemoryRenderBuffer,
+    pixels: Size<i32, Buffer>,
+    previous: Option<Fading>,
+}
+
+pub(crate) struct FadingShadow {
+    buffers: Vec<(MemoryRenderBuffer, Size<i32, Buffer>)>,
+    shape: Option<ShadowShape>,
+    start: Instant,
+    duration: Duration,
+}
+
+pub(crate) struct ShownShadow {
+    request: ShadowRequest,
+    buffers: Vec<(MemoryRenderBuffer, Size<i32, Buffer>)>,
+    shape: Option<ShadowShape>,
+    previous: Option<FadingShadow>,
+}
+
+#[derive(Default)]
+pub(crate) struct DecorationFades {
+    titlebars: HashMap<WlSurface, ShownTitlebar>,
+    shadows: HashMap<WlSurface, ShownShadow>,
+}
+
+impl DecorationFades {
+    pub(crate) fn forget(&mut self, alive: impl Fn(&WlSurface) -> bool) {
+        self.titlebars.retain(|surface, _| alive(surface));
+        self.shadows.retain(|surface, _| alive(surface));
+    }
+}
+
+pub fn titlebar_fade(old: &FrameRequest, new: &FrameRequest) -> Duration {
+    if old.active != new.active {
+        BACKDROP_CHANGE
+    } else if old.pressed != new.pressed {
+        BUTTON_PRESS
+    } else if new.hovered.is_some() && old.hovered != new.hovered {
+        BUTTON_HOVER
+    } else {
+        Duration::ZERO
+    }
 }
 
 pub(crate) struct CachedTitlebar {
@@ -62,16 +122,18 @@ pub(crate) fn titlebar_cache_key(surface: &WlSurface, scale: f64) -> TitlebarCac
     (surface.clone(), scale.to_bits())
 }
 
-pub fn decoration_elements(
+pub fn decoration_pieces(
     state: &mut Lucompositor,
-    renderer: &mut GlesRenderer,
     output: &Output,
-) -> Vec<(WlSurface, Vec<DecorationElement>)> {
+    now: Instant,
+) -> Vec<(WlSurface, Vec<DecorationPiece>)> {
     let Some(output_geometry) = state.space.output_geometry(output) else {
         return Vec::new();
     };
     let scale = output.current_scale().fractional_scale();
     let settings = state.settings.titlebar();
+    let shadows_enabled = !state.settings.disable_window_shadows();
+    let transitions = state.settings.animation().widget_transitions();
     let active_surface = state
         .seat
         .get_keyboard()
@@ -93,6 +155,11 @@ pub fn decoration_elements(
             if content.size.w <= 0 || content.size.h <= 0 {
                 return None;
             }
+            let has_buffer = with_renderer_surface_state(&surface, |renderer_state| renderer_state.buffer().is_some())
+                .unwrap_or(false);
+            if !has_buffer {
+                return None;
+            }
             let (title, app_id) = toplevel_metadata(&surface).unwrap_or_default();
             let text = titlebar_text(&settings, Some(title.as_str()), Some(app_id.as_str()));
             Some((surface, content, text))
@@ -103,7 +170,13 @@ pub fn decoration_elements(
     let mut live = HashSet::new();
     for (surface, content, text) in windows {
         live.insert(surface.clone());
-        if !output_geometry.overlaps(decoration_frame(content)) {
+        let frame = decoration_frame(content);
+        let reach = crate::frames::gtk_shadow::MAX_SHADOW_REACH;
+        let with_shadow = Rectangle::new(
+            frame.loc - Point::from((reach, reach)),
+            frame.size + Size::from((reach * 2, reach * 2)),
+        );
+        if !output_geometry.overlaps(with_shadow) {
             continue;
         }
         let active = active_surface.as_ref() == Some(&surface);
@@ -116,8 +189,30 @@ pub fn decoration_elements(
             settings: settings.clone(),
         };
         let key = titlebar_cache_key(&surface, scale);
+        let gtk_scale = (scale.ceil() as i32).clamp(1, 4);
+        let maximized = state.maximized_windows.contains_key(&surface);
+        let tiled = state.tiled_windows.contains_key(&surface);
+        let gtk_request = FrameRequest {
+            width: layout.titlebar.size.w,
+            scale: gtk_scale,
+            active,
+            maximized,
+            tiled,
+            hovered: state
+                .decoration_hover
+                .as_ref()
+                .filter(|(hovered, _)| *hovered == surface)
+                .map(|(_, button)| *button),
+            pressed: state
+                .decoration_pressed
+                .as_ref()
+                .filter(|(pressed, _)| *pressed == surface)
+                .map(|(_, button)| *button),
+            title: text.clone(),
+        };
+        let gtk_image = state.gtk_frame_image(&surface, gtk_request);
 
-        let stale = state
+        let stale = gtk_image.is_none() && state
             .decorations
             .get(&key)
             .is_none_or(|cached| cached.signature != signature);
@@ -145,60 +240,130 @@ pub fn decoration_elements(
             );
         }
 
-        let Some(cached) = state.decorations.get(&key) else {
-            continue;
+        let titlebar_piece = match gtk_image {
+            Some((buffer, pixels, request)) => {
+                let fades = &mut state.decoration_fades;
+                let shown = fades.titlebars.entry(surface.clone()).or_insert_with(|| ShownTitlebar {
+                    request: request.clone(),
+                    buffer: buffer.clone(),
+                    pixels,
+                    previous: None,
+                });
+                if shown.request != request {
+                    let duration = if transitions {
+                        titlebar_fade(&shown.request, &request)
+                    } else {
+                        Duration::ZERO
+                    };
+                    shown.previous = (!duration.is_zero()).then(|| Fading {
+                        buffer: shown.buffer.clone(),
+                        pixels: shown.pixels,
+                        start: now,
+                        duration,
+                    });
+                    shown.request = request;
+                    shown.buffer = buffer.clone();
+                    shown.pixels = pixels;
+                }
+                let mut pieces = Vec::new();
+                let previous = shown.previous.as_ref().filter(|fading| !fading.done(now));
+                let alpha = previous.map_or(1.0, |fading| fading.alpha(now));
+                pieces.push(DecorationPiece {
+                    buffer,
+                    pixels,
+                    rect: layout.titlebar,
+                    alpha,
+                });
+                if let Some(fading) = previous {
+                    pieces.push(DecorationPiece {
+                        buffer: fading.buffer.clone(),
+                        pixels: fading.pixels,
+                        rect: layout.titlebar,
+                        alpha: 1.0,
+                    });
+                }
+                pieces
+            }
+            None => match state.decorations.get(&key) {
+                Some(cached) => vec![DecorationPiece {
+                    buffer: cached.buffer.clone(),
+                    pixels: cached.pixels,
+                    rect: layout.titlebar,
+                    alpha: 1.0,
+                }],
+                None => continue,
+            },
         };
-        let source = Rectangle::from_size(Size::<f64, Logical>::from((
-            cached.pixels.w as f64,
-            cached.pixels.h as f64,
-        )));
-        let mut elements = Vec::new();
-        let location = physical_rect(layout.titlebar, output_geometry.loc, scale).loc;
-        match MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            location.to_f64(),
-            &cached.buffer,
-            None,
-            Some(source),
-            Some(layout.titlebar.size),
-            Kind::Unspecified,
-        ) {
-            Ok(element) => elements.push(DecorationElement::Titlebar(element)),
-            Err(error) => {
-                tracing::warn!(?error, "failed to upload the titlebar texture");
-                continue;
+        let mut pieces = titlebar_piece;
+
+        let shadow_request = ShadowRequest {
+            scale: gtk_scale,
+            active,
+            tiled,
+        };
+        let shadow = if shadows_enabled && !maximized {
+            state.gtk_window_shadow(&surface, shadow_request)
+        } else {
+            None
+        };
+        let current_shadow = shadow
+            .filter(|(shape, _)| !shape.is_empty())
+            .and_then(|(shape, buffers)| shape.destination_pieces(frame).map(|rects| (shape, rects, buffers)));
+        match current_shadow {
+            Some((shape, rects, buffers)) => {
+                let fades = &mut state.decoration_fades;
+                let shown = fades.shadows.entry(surface.clone()).or_insert_with(|| ShownShadow {
+                    request: shadow_request,
+                    buffers: buffers.clone(),
+                    shape: Some(shape),
+                    previous: None,
+                });
+                if shown.request != shadow_request {
+                    let duration = if transitions && shown.request.active != shadow_request.active {
+                        BACKDROP_CHANGE
+                    } else {
+                        Duration::ZERO
+                    };
+                    shown.previous = (!duration.is_zero()).then(|| FadingShadow {
+                        buffers: shown.buffers.clone(),
+                        shape: shown.shape,
+                        start: now,
+                        duration,
+                    });
+                    shown.request = shadow_request;
+                }
+                shown.buffers = buffers.clone();
+                shown.shape = Some(shape);
+                let previous = shown.previous.as_ref().filter(|fading| now.saturating_duration_since(fading.start) < fading.duration);
+                let alpha = previous.map_or(1.0, |fading| fade_in(fading.start, fading.duration, now));
+                for (rect, (buffer, pixels)) in rects.iter().zip(buffers.iter()) {
+                    pieces.push(DecorationPiece {
+                        buffer: buffer.clone(),
+                        pixels: *pixels,
+                        rect: *rect,
+                        alpha,
+                    });
+                }
+                if let Some(fading) = previous
+                    && let Some(rects) = fading.shape.and_then(|shape| shape.destination_pieces(frame))
+                {
+                    for (rect, (buffer, pixels)) in rects.iter().zip(fading.buffers.iter()) {
+                        pieces.push(DecorationPiece {
+                            buffer: buffer.clone(),
+                            pixels: *pixels,
+                            rect: *rect,
+                            alpha: 1.0,
+                        });
+                    }
+                }
+            }
+            None => {
+                state.decoration_fades.shadows.remove(&surface);
             }
         }
-
-        let frame = decoration_frame(content);
-        let border = DECORATION_BORDER_WIDTH;
-        let id = Id::from_wayland_resource(&surface);
-        for (namespace, rect) in [
-            (1, Rectangle::new(frame.loc, Size::from((border, frame.size.h)))),
-            (
-                2,
-                Rectangle::new(
-                    Point::from((frame.loc.x + frame.size.w - border, frame.loc.y)),
-                    Size::from((border, frame.size.h)),
-                ),
-            ),
-            (
-                3,
-                Rectangle::new(
-                    Point::from((frame.loc.x, frame.loc.y + frame.size.h - border)),
-                    Size::from((frame.size.w, border)),
-                ),
-            ),
-        ] {
-            elements.push(DecorationElement::Border(SolidColorRenderElement::new(
-                id.clone().namespaced(namespace),
-                physical_rect(rect, output_geometry.loc, scale),
-                CommitCounter::default(),
-                settings.border_color,
-                Kind::Unspecified,
-            )));
-        }
-        groups.push((surface, elements));
+        pieces.retain(|piece| piece.rect.size.w > 0 && piece.rect.size.h > 0);
+        state.decoration_recipes.insert(surface.clone(), pieces.clone());
+        groups.push((surface, pieces));
     }
 
     let scales: HashSet<u64> = state
@@ -209,11 +374,15 @@ pub fn decoration_elements(
     state
         .decorations
         .retain(|(surface, scale), _| live.contains(surface) && scales.contains(scale));
+    state
+        .gtk_frames
+        .forget_dead_surfaces(|surface| surface.is_alive());
+    state.decoration_fades.forget(|surface| surface.is_alive());
 
     groups
 }
 
-fn physical_rect(
+pub(crate) fn physical_rect(
     rect: Rectangle<i32, Logical>,
     output_origin: Point<i32, Logical>,
     scale: f64,

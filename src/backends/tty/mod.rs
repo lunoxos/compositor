@@ -29,7 +29,7 @@ use smithay::{
         },
         drm::{
             ClientCapability, Device as _,
-            control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
+            control::{Device as ControlDevice, Mode as DrmMode, ModeTypeFlags, connector, crtc},
         },
         rustix::fs::OFlags,
         wayland_server::backend::GlobalId,
@@ -56,9 +56,11 @@ struct TtyOutput {
     drm_output: TtyDrmOutput,
     frame_in_flight: bool,
     repaint_generation: u64,
+    powered_off: bool,
 }
 
 const OUTPUT_GLOBAL_GRACE: Duration = Duration::from_secs(5);
+const VBLANK_WATCHDOG: Duration = Duration::from_secs(1);
 
 struct TtyRuntime {
     _session: LibSeatSession,
@@ -139,14 +141,15 @@ impl TtyRuntime {
             connector.interface_id()
         );
         let (physical_width, physical_height) = connector.size().unwrap_or((0, 0));
+        let monitor = monitor_info(self.output_manager.lock().device(), connector.handle());
         let output = Output::new(
             output_name.clone(),
             PhysicalProperties {
                 size: (physical_width as i32, physical_height as i32).into(),
                 subpixel: connector.subpixel().into(),
-                make: "Unknown".into(),
-                model: "Unknown".into(),
-                serial_number: "Unknown".into(),
+                make: monitor.make.unwrap_or_else(|| "Unknown".into()),
+                model: monitor.model.unwrap_or_else(|| "Unknown".into()),
+                serial_number: monitor.serial.unwrap_or_else(|| "Unknown".into()),
             },
         );
         for mode in modes {
@@ -190,6 +193,7 @@ impl TtyRuntime {
             drm_output,
             frame_in_flight: false,
             repaint_generation: 0,
+            powered_off: false,
         });
         Ok(())
     }
@@ -235,12 +239,13 @@ pub fn init_tty(
         OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
     )?;
     let drm_fd = DrmDeviceFd::new(DeviceFd::from(device_fd));
+    enable_virtual_cursor_plane(&drm_fd);
     let (drm_device, drm_notifier) = DrmDevice::new(drm_fd.clone(), true)?;
-    enable_virtual_cursor_plane(&drm_device, &drm_fd);
     let gbm = GbmDevice::new(drm_fd.clone())?;
     let egl_display = unsafe { EGLDisplay::new(gbm.clone())? };
     let egl_context = EGLContext::new_with_priority(&egl_display, ContextPriority::RealTime)?;
     let renderer = unsafe { GlesRenderer::new(egl_context)? };
+    state.renderer_context = Some(smithay::backend::renderer::Renderer::context_id(&renderer));
     let allocator = GbmAllocator::new(
         gbm.clone(),
         GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
@@ -366,6 +371,7 @@ pub fn init_tty(
         move |event, _, state| match event {
             SessionEvent::PauseSession => {
                 state.shortcut_keys.clear();
+                state.stop_media_key_repeat(None);
                 libinput.suspend();
                 let mut runtime = session_runtime.borrow_mut();
                 runtime.output_manager.pause();
@@ -403,14 +409,48 @@ pub fn init_tty(
         },
     )?;
 
+    let (redraw_ping, redraw_requests) = smithay::reexports::calloop::ping::make_ping()?;
+    let redraw_runtime = runtime.clone();
+    event_loop
+        .handle()
+        .insert_source(redraw_requests, move |_, _, state| render_all(&redraw_runtime, state))?;
+    state.redraw_ping = Some(redraw_ping);
     render_all(&runtime, state);
 
     tracing::info!("DRM output initialized; compositor owns the active TTY");
     Ok(())
 }
 
-fn enable_virtual_cursor_plane(device: &DrmDevice, fd: &DrmDeviceFd) {
-    if !device.is_atomic() {
+fn monitor_info(
+    device: &impl ControlDevice,
+    connector: connector::Handle,
+) -> crate::backends::edid::MonitorInfo {
+    let Ok(properties) = device.get_properties(connector) else {
+        return Default::default();
+    };
+    let (handles, values) = properties.as_props_and_values();
+    for (handle, value) in handles.iter().zip(values) {
+        let Ok(property) = device.get_property(*handle) else {
+            continue;
+        };
+        if property.name().to_bytes() != b"EDID" || *value == 0 {
+            continue;
+        }
+        return device
+            .get_property_blob(*value)
+            .ok()
+            .and_then(|blob| crate::backends::edid::parse_edid(&blob))
+            .map(crate::backends::edid::with_vendor_name)
+            .unwrap_or_default();
+    }
+    Default::default()
+}
+
+fn enable_virtual_cursor_plane(fd: &DrmDeviceFd) {
+    if std::env::var_os("SMITHAY_USE_LEGACY").is_some()
+        || std::env::var("LUNOX_CURSOR_PLANE").is_ok_and(|value| value == "0")
+        || fd.set_client_capability(ClientCapability::Atomic, true).is_err()
+    {
         return;
     }
     match fd.set_client_capability(ClientCapability::CursorPlaneHotspot, true) {
@@ -482,8 +522,27 @@ fn render_crtc(
         if timer_generation.is_some_and(|generation| generation != entry.repaint_generation) {
             return;
         }
-        if entry.frame_in_flight {
+        if state.screen_blanked {
+            if !entry.powered_off {
+                if let Err(error) = entry.drm_output.with_compositor(|compositor| compositor.clear()) {
+                    tracing::warn!(?error, output = %entry.output.name(), "failed to turn the output off");
+                }
+                entry.powered_off = true;
+                entry.frame_in_flight = false;
+                entry.repaint_generation += 1;
+            }
             return;
+        }
+        entry.powered_off = false;
+        if entry.frame_in_flight {
+            if timer_generation.is_none() {
+                return;
+            }
+            tracing::warn!(output = %entry.output.name(), "no vblank for a second; forcing the next frame");
+            if let Err(error) = entry.drm_output.frame_submitted() {
+                tracing::warn!(?error, output = %entry.output.name(), "failed to recover the stalled frame");
+            }
+            entry.frame_in_flight = false;
         }
         let (outcome, queued) = render_output_frame(
             state,
@@ -498,7 +557,12 @@ fn render_crtc(
             send_frame_callbacks(state, &entry.output, Some(Duration::from_secs(1)));
         });
         entry.repaint_generation += 1;
-        (!queued).then(|| (output_frame_interval(&entry.output), entry.repaint_generation))
+        let delay = if queued {
+            VBLANK_WATCHDOG
+        } else {
+            output_frame_interval(&entry.output)
+        };
+        Some((delay, entry.repaint_generation))
     };
     if let Some((delay, generation)) = retry {
         let handle = state.handle.clone();

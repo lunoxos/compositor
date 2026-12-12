@@ -146,3 +146,59 @@ fn default_tiling_and_workspace_shortcuts_are_all_valid() {
         Some(&Binding::Action(Action::SwitchWorkspaceNext))
     );
 }
+
+#[test]
+fn only_volume_brightness_and_playback_keys_work_on_the_lock_screen() {
+    use super::Binding;
+    assert!(Binding::Action(Action::VolumeUp).allowed_while_locked());
+    assert!(Binding::Action(Action::MediaPlayPause).allowed_while_locked());
+    assert!(Binding::Action(Action::BrightnessDown).allowed_while_locked());
+    assert!(!Binding::Action(Action::CloseWindow).allowed_while_locked());
+    assert!(!Binding::Action(Action::Terminal).allowed_while_locked());
+    assert!(!Binding::Action(Action::Quit).allowed_while_locked());
+    assert!(!Binding::Command("rm -rf ~".into()).allowed_while_locked());
+}
+
+#[test]
+fn volume_keys_prefer_pipewire_and_fall_back_to_pulseaudio_tools() {
+    for action in [Action::VolumeUp, Action::VolumeDown, Action::VolumeMute, Action::MicMute] {
+        let programs: Vec<&str> = action
+            .hardware_commands()
+            .unwrap()
+            .iter()
+            .map(|(program, _)| *program)
+            .collect();
+        assert_eq!(programs, ["wpctl", "pactl"], "{action:?}");
+    }
+    let (_, raise) = Action::VolumeUp.hardware_commands().unwrap()[0];
+    assert!(raise.contains(&"-l"), "volume can be pushed past 100%");
+}
+
+#[test]
+fn lowering_brightness_never_turns_the_screen_fully_black() {
+    let (program, args) = Action::BrightnessDown.hardware_commands().unwrap()[0];
+    assert_eq!(program, "brightnessctl");
+    assert!(args.contains(&"--min-value=1"));
+}
+
+#[test]
+fn window_actions_are_not_mistaken_for_hardware_keys() {
+    for action in Action::ALL {
+        let hardware = action.hardware_commands().is_some();
+        let media_key = action.key().starts_with("volume")
+            || action.key().starts_with("mic")
+            || action.key().starts_with("brightness")
+            || action.key().starts_with("media");
+        assert_eq!(hardware, media_key, "{action:?}");
+    }
+}
+
+#[test]
+fn holding_volume_or_brightness_repeats_but_toggles_do_not() {
+    assert!(Action::VolumeUp.repeats_while_held());
+    assert!(Action::BrightnessDown.repeats_while_held());
+    assert!(!Action::VolumeMute.repeats_while_held());
+    assert!(!Action::MicMute.repeats_while_held());
+    assert!(!Action::MediaPlayPause.repeats_while_held());
+    assert!(!Action::CloseWindow.repeats_while_held());
+}

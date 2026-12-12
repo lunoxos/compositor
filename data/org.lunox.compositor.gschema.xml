@@ -23,6 +23,61 @@
       <default>true</default>
       <summary>Restore maximized windows when dragging them</summary>
     </key>
+    <key name="animations" type="b">
+      <default>true</default>
+      <summary>All animations</summary>
+      <description>Master switch for every Lunox animation. Animations also stay off while org.gnome.desktop.interface enable-animations is false.</description>
+    </key>
+    <key name="dialog-animations" type="b">
+      <default>true</default>
+      <summary>Effects on dialog boxes</summary>
+      <description>Dialogs unfold when they open, fold away when they close, and dim the window they belong to.</description>
+    </key>
+    <key name="menu-animations" type="b">
+      <default>true</default>
+      <summary>Effects on menus</summary>
+      <description>Menus and other popups fade in when they open.</description>
+    </key>
+    <key name="startup-animation" type="b">
+      <default>true</default>
+      <summary>Session startup animation</summary>
+      <description>The desktop fades in from black when the session starts.</description>
+    </key>
+    <key name="window-animations" type="b">
+      <default>true</default>
+      <summary>Window effects</summary>
+      <description>Master switch for the window open, close, minimize and resize effects.</description>
+    </key>
+    <key name="open-animation" type="b">
+      <default>true</default>
+      <summary>New windows or unminimizing existing ones</summary>
+      <description>New windows grow in from the bottom, and restored windows fly back from the taskbar.</description>
+    </key>
+    <key name="close-animation" type="b">
+      <default>true</default>
+      <summary>Closing windows</summary>
+      <description>Closing windows shrink slightly and fade out.</description>
+    </key>
+    <key name="minimize-animation" type="b">
+      <default>true</default>
+      <summary>Minimizing windows</summary>
+      <description>Minimized windows shrink towards the taskbar and fade out.</description>
+    </key>
+    <key name="resize-animation" type="b">
+      <default>true</default>
+      <summary>Resizing and tiling windows</summary>
+      <description>Maximizing, restoring and tiling glide the window to its new size.</description>
+    </key>
+    <key name="window-animation-speed" type="s">
+      <choices>
+        <choice value="slower"/>
+        <choice value="medium"/>
+        <choice value="faster"/>
+      </choices>
+      <default>'medium'</default>
+      <summary>Window animation speed</summary>
+      <description>Medium uses GNOME's timings. Slower takes one and a half times as long, faster two thirds as long.</description>
+    </key>
     <key name="attach-modal-dialogs" type="b">
       <default>true</default>
       <summary>Attach dialog windows to the parent window</summary>
@@ -42,6 +97,12 @@
       <default>true</default>
       <summary>Enable workspaces</summary>
       <description>When disabled, all windows share a single desktop: workspace switching shortcuts are ignored and the taskbar hides its workspace switcher.</description>
+    </key>
+    <key name="screen-blank-timeout" type="u">
+      <default>600</default>
+      <range min="0" max="86400"/>
+      <summary>Seconds of inactivity before the screens turn off</summary>
+      <description>0 never turns the screens off. Apps that keep the screen awake, such as video players, prevent blanking.</description>
     </key>
     <key name="workspace-count" type="u">
       <default>1</default>
@@ -104,26 +165,9 @@
       <default>false</default>
       <summary>Swap left and right mouse buttons</summary>
     </key>
-    <key name="gtk-theme" type="s">
-      <default>''</default>
-      <summary>GTK theme override</summary>
-      <description>Name of the GTK theme. Empty uses org.gnome.desktop.interface gtk-theme.</description>
-    </key>
-    <key name="icon-theme" type="s">
-      <default>''</default>
-      <summary>Icon theme override</summary>
-      <description>Name of the icon theme. Empty uses org.gnome.desktop.interface icon-theme.</description>
-    </key>
-    <key name="cursor-theme" type="s">
-      <default>''</default>
-      <summary>Cursor theme override</summary>
-      <description>Name of the Xcursor theme. Empty uses org.gnome.desktop.interface cursor-theme.</description>
-    </key>
-    <key name="cursor-size" type="u">
-      <default>0</default>
-      <range min="0" max="128"/>
-      <summary>Cursor size override</summary>
-      <description>Cursor size in logical pixels. 0 uses org.gnome.desktop.interface cursor-size.</description>
+    <key name="middle-click-emulation" type="b">
+      <default>false</default>
+      <summary>Middle-click by pressing left and right buttons together</summary>
     </key>
     <key name="fallback-color" type="s">
       <default>'#000000'</default>
@@ -166,7 +210,12 @@
     <key name="disable-server-side-decorations" type="b">
       <default>false</default>
       <summary>Disable server-side decorations</summary>
-      <description>When enabled, the compositor never draws titlebars or borders. Every request for server-side decorations is refused, so applications draw their own client-side decorations, or have no titlebar at all if they cannot.</description>
+      <description>When enabled, the compositor never draws titlebars. Every request for server-side decorations is refused, so applications draw their own client-side decorations, or have no titlebar at all if they cannot.</description>
+    </key>
+    <key name="disable-window-shadows" type="b">
+      <default>false</default>
+      <summary>Disable window shadows</summary>
+      <description>When enabled, no window has a drop shadow. Windows with compositor-drawn titlebars lose the GTK theme's shadow, and the shadows apps draw around their own windows are cut off at the window's edge.</description>
     </key>
     <key name="titlebar-title-position" type="s">
       <choices>

@@ -21,6 +21,8 @@ const PRIVILEGED_GLOBALS: &[&str] = &[
     "ext_session_lock_manager_v1",
     "zwp_input_method_manager_v2",
     "zwp_virtual_keyboard_manager_v1",
+    "ext_data_control_manager_v1",
+    "zwlr_data_control_manager_v1",
 ];
 
 fn disable_server_side_decorations(state: &mut Lucompositor, disable: bool) {

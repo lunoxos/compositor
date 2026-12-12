@@ -58,9 +58,26 @@ impl MoveSurfaceGrab {
     }
 }
 
+const SNAP_EDGE: f64 = 2.0;
+
+fn pointer_edge_snap(pointer: Point<f64, Logical>, area: Rectangle<i32, Logical>) -> Option<EdgeSnap> {
+    let left = area.loc.x as f64;
+    let right = (area.loc.x + area.size.w) as f64;
+    let top = area.loc.y as f64;
+    if pointer.y <= top + SNAP_EDGE {
+        Some(EdgeSnap::Top)
+    } else if pointer.x <= left + SNAP_EDGE {
+        Some(EdgeSnap::Left)
+    } else if pointer.x >= right - 1.0 - SNAP_EDGE {
+        Some(EdgeSnap::Right)
+    } else {
+        None
+    }
+}
+
 fn clamp_window_drag(
     raw: Point<f64, Logical>,
-    delta: Point<f64, Logical>,
+    pointer: Point<f64, Logical>,
     window_size: Size<i32, Logical>,
     area: Rectangle<i32, Logical>,
     threshold: f64,
@@ -71,12 +88,9 @@ fn clamp_window_drag(
     let min_y = area.loc.y as f64;
     let max_y = (area.loc.y + area.size.h - window_size.h) as f64;
 
-    let mut touching_left = false;
-    let mut touching_right = false;
     let x = if window_size.w > 0 && window_size.w < area.size.w {
         if raw.x < min_x {
             if !resistance.broke_left && (min_x - raw.x) < threshold {
-                touching_left = true;
                 min_x
             } else {
                 resistance.broke_left = true;
@@ -84,7 +98,6 @@ fn clamp_window_drag(
             }
         } else if raw.x > max_x {
             if !resistance.broke_right && (raw.x - max_x) < threshold {
-                touching_right = true;
                 max_x
             } else {
                 resistance.broke_right = true;
@@ -93,11 +106,6 @@ fn clamp_window_drag(
         } else {
             resistance.broke_left = false;
             resistance.broke_right = false;
-            if raw.x == min_x && delta.x < 0.0 {
-                touching_left = true;
-            } else if raw.x == max_x && delta.x > 0.0 {
-                touching_right = true;
-            }
             raw.x
         }
     } else {
@@ -106,10 +114,8 @@ fn clamp_window_drag(
         raw.x
     };
 
-    let mut touching_top = false;
     let y = if raw.y < min_y {
         if !resistance.broke_top && (min_y - raw.y) < threshold {
-            touching_top = true;
             min_y
         } else {
             resistance.broke_top = true;
@@ -126,23 +132,10 @@ fn clamp_window_drag(
     } else {
         resistance.broke_top = false;
         resistance.broke_bottom = false;
-        if raw.y == min_y && delta.y < 0.0 {
-            touching_top = true;
-        }
         raw.y
     };
 
-    let snap = if touching_top {
-        Some(EdgeSnap::Top)
-    } else if touching_left {
-        Some(EdgeSnap::Left)
-    } else if touching_right {
-        Some(EdgeSnap::Right)
-    } else {
-        None
-    };
-
-    (Point::from((x, y)).to_i32_round(), snap)
+    (Point::from((x, y)).to_i32_round(), pointer_edge_snap(pointer, area))
 }
 
 impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
@@ -210,7 +203,7 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
         let new_location = if let Some(area) = area {
             let (clamped, snap) = clamp_window_drag(
                 raw_location - inset.to_f64(),
-                delta,
+                event.location,
                 window_frame_size(&self.window, self.window.geometry().size),
                 area,
                 drag.threshold,

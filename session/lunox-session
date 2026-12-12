@@ -10,5 +10,7 @@ config="${XDG_CONFIG_HOME:-$HOME/.config}/lunox/session.env"
 
 compositor="${LUCOMPOSITOR_BIN:-lucompositor}"
 shell="${LUSHELL_BIN:-lushell}"
+command -v "$compositor" >/dev/null || compositor=lucompositor
+command -v "$shell" >/dev/null || shell=lushell
 
 exec "$compositor" --command "$shell"

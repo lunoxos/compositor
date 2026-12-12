@@ -1,7 +1,11 @@
 pub mod capture;
 pub mod cursor;
+pub mod gtk_frames;
+pub mod gtk_shadow;
 pub mod decoration;
 pub mod scene;
+pub mod animation;
+pub mod window_animations;
 
 use std::time::Duration;
 

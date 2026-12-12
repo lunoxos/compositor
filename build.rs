@@ -18,5 +18,4 @@ fn main() {
     }
 
     println!("cargo:rerun-if-changed=data");
-    println!("cargo:rustc-env=LUCOMPOSITOR_SCHEMA_DIR={}", out_dir.display());
 }

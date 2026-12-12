@@ -129,7 +129,42 @@ impl SessionLockHandler for Lucompositor {
     }
 }
 
+pub(crate) const IDLE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+pub(crate) fn should_blank(
+    idle_for: std::time::Duration,
+    timeout: Option<std::time::Duration>,
+    inhibited: bool,
+    already_blanked: bool,
+) -> bool {
+    !already_blanked && !inhibited && timeout.is_some_and(|timeout| idle_for >= timeout)
+}
+
 impl Lucompositor {
+    pub(crate) fn note_user_activity(&mut self) {
+        self.last_activity = std::time::Instant::now();
+        if self.screen_blanked {
+            self.screen_blanked = false;
+            tracing::info!("screens woken by input");
+            if let Some(ping) = self.redraw_ping.as_ref() {
+                ping.ping();
+            }
+        }
+    }
+
+    pub(crate) fn check_idle_blank(&mut self) {
+        let inhibited = self.idle_inhibitors.active();
+        if should_blank(
+            self.last_activity.elapsed(),
+            self.settings.screen_blank_timeout(),
+            inhibited,
+            self.screen_blanked,
+        ) {
+            tracing::info!("screens blanked after inactivity");
+            self.screen_blanked = true;
+        }
+    }
+
     pub(crate) fn is_locked(&self) -> bool {
         self.session_lock.locked
     }

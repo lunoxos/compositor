@@ -1,3 +1,4 @@
+pub mod edid;
 pub mod tty;
 pub mod winit;
 

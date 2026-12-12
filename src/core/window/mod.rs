@@ -9,10 +9,11 @@ mod types;
 mod states;
 mod workspaces;
 
-pub use decoration::{
-    DECORATION_BORDER_WIDTH, decoration_frame, decoration_titlebar,
+pub use decoration::{decoration_frame, decoration_titlebar};
+pub(crate) use decoration::{
+    DECORATION_TITLEBAR_HEIGHT, set_titlebar_height, uses_server_side_decorations, window_frame_size,
+    window_inset,
 };
-pub(crate) use decoration::{uses_server_side_decorations, window_frame_size, window_inset};
 #[cfg(test)]
 pub use decoration::{decorated_content_size, decorated_frame_size};
 #[cfg(test)]

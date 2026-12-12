@@ -24,7 +24,7 @@ use crate::{
     compositor::Lucompositor,
     core::{
         settings::AppearanceSettings,
-        window::{grabs::resize_grab::ResizeEdge, managed_surface},
+        window::grabs::resize_grab::ResizeEdge,
     },
 };
 
@@ -158,12 +158,7 @@ impl XwmHandler for Lucompositor {
     }
 
     fn allow_selection_access(&mut self, _xwm: XwmId, _selection: SelectionTarget) -> bool {
-        let Some(focus) = self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus()) else {
-            return false;
-        };
-        self.space
-            .elements()
-            .any(|window| window.x11_surface().is_some() && managed_surface(window).as_ref() == Some(&focus))
+        true
     }
 
     fn send_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_type: String, fd: OwnedFd) {

@@ -133,6 +133,22 @@ impl DataDeviceHandler for Lucompositor {
     }
 }
 
+impl smithay::wayland::selection::ext_data_control::DataControlHandler for Lucompositor {
+    fn data_control_state(
+        &mut self,
+    ) -> &mut smithay::wayland::selection::ext_data_control::DataControlState {
+        &mut self.ext_data_control_state
+    }
+}
+
+impl smithay::wayland::selection::wlr_data_control::DataControlHandler for Lucompositor {
+    fn data_control_state(
+        &mut self,
+    ) -> &mut smithay::wayland::selection::wlr_data_control::DataControlState {
+        &mut self.wlr_data_control_state
+    }
+}
+
 impl PrimarySelectionHandler for Lucompositor {
     fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {
         &mut self.primary_selection_state

@@ -40,6 +40,12 @@ fn apply_pointer_settings(device: &mut LibinputDevice, settings: PointerSettings
     if device.config_left_handed_is_available() {
         report("left-handed-pointer", device.config_left_handed_set(settings.left_handed));
     }
+    if device.config_middle_emulation_is_available() {
+        report(
+            "middle-click-emulation",
+            device.config_middle_emulation_set_enabled(settings.middle_click_emulation),
+        );
+    }
 }
 
 impl Lucompositor {

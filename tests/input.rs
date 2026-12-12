@@ -97,3 +97,15 @@ fn moving_the_mouse_onto_the_second_monitor_puts_the_pointer_on_that_monitor() {
         Some("DP-1".to_string())
     );
 }
+
+#[test]
+fn held_media_keys_follow_the_keyboard_repeat_delay_and_rate() {
+    use super::media_key_repeat_timing;
+    use std::time::Duration;
+    assert_eq!(
+        media_key_repeat_timing(200, 25),
+        Some((Duration::from_millis(200), Duration::from_millis(40)))
+    );
+    assert_eq!(media_key_repeat_timing(200, 0), None);
+    assert_eq!(media_key_repeat_timing(0, 25), None);
+}

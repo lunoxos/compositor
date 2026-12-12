@@ -66,6 +66,35 @@ pub fn parse_color(expression: &str, defines: &HashMap<String, String>, depth: u
     if let Some(arguments) = function_arguments(expression, "rgba").or_else(|| function_arguments(expression, "rgb")) {
         return parse_rgb_arguments(&arguments);
     }
+    if let Some(arguments) = function_arguments(expression, "shade") {
+        let [color, factor] = arguments.as_slice() else {
+            return None;
+        };
+        return Some(shade(parse_color(color, defines, depth + 1)?, factor.trim().parse().ok()?));
+    }
+    if let Some(arguments) = function_arguments(expression, "lighter") {
+        let [color] = arguments.as_slice() else {
+            return None;
+        };
+        return Some(shade(parse_color(color, defines, depth + 1)?, 1.3));
+    }
+    if let Some(arguments) = function_arguments(expression, "darker") {
+        let [color] = arguments.as_slice() else {
+            return None;
+        };
+        return Some(shade(parse_color(color, defines, depth + 1)?, 0.7));
+    }
+    if let Some(arguments) = function_arguments(expression, "mix") {
+        let [first, second, factor] = arguments.as_slice() else {
+            return None;
+        };
+        let first = parse_color(first, defines, depth + 1)?;
+        let second = parse_color(second, defines, depth + 1)?;
+        let factor = factor.trim().parse::<f32>().ok()?.clamp(0.0, 1.0);
+        return Some(std::array::from_fn(|channel| {
+            first[channel] + (second[channel] - first[channel]) * factor
+        }));
+    }
     if let Some(arguments) = function_arguments(expression, "alpha") {
         let [color, factor] = arguments.as_slice() else {
             return None;
@@ -80,6 +109,53 @@ pub fn parse_color(expression: &str, defines: &HashMap<String, String>, depth: u
         "transparent" => Some([0.0, 0.0, 0.0, 0.0]),
         _ => None,
     }
+}
+
+pub fn shade(color: Rgba, factor: f32) -> Rgba {
+    let [red, green, blue, alpha] = color;
+    let max = red.max(green).max(blue);
+    let min = red.min(green).min(blue);
+    let mut lightness = (max + min) / 2.0;
+    let mut saturation = if max == min {
+        0.0
+    } else if lightness <= 0.5 {
+        (max - min) / (max + min)
+    } else {
+        (max - min) / (2.0 - max - min)
+    };
+    let hue = if max == min {
+        0.0
+    } else if max == red {
+        (green - blue) / (max - min)
+    } else if max == green {
+        2.0 + (blue - red) / (max - min)
+    } else {
+        4.0 + (red - green) / (max - min)
+    } * 60.0;
+    lightness = (lightness * factor).clamp(0.0, 1.0);
+    saturation = (saturation * factor).clamp(0.0, 1.0);
+    if saturation == 0.0 {
+        return [lightness, lightness, lightness, alpha];
+    }
+    let upper = if lightness <= 0.5 {
+        lightness * (1.0 + saturation)
+    } else {
+        lightness + saturation - lightness * saturation
+    };
+    let lower = 2.0 * lightness - upper;
+    let channel = |offset: f32| {
+        let hue = (hue + offset).rem_euclid(360.0);
+        if hue < 60.0 {
+            lower + (upper - lower) * hue / 60.0
+        } else if hue < 180.0 {
+            upper
+        } else if hue < 240.0 {
+            lower + (upper - lower) * (240.0 - hue) / 60.0
+        } else {
+            lower
+        }
+    };
+    [channel(120.0), channel(0.0), channel(-120.0), alpha]
 }
 
 fn function_arguments(expression: &str, name: &str) -> Option<Vec<String>> {

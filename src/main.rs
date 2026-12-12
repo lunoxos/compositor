@@ -37,6 +37,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })?;
     core::settings::watch_for_changes(move || settings_ping.ping())?;
+    event_loop.handle().insert_source(
+        smithay::reexports::calloop::timer::Timer::from_duration(wayland::session::IDLE_CHECK_INTERVAL),
+        |_, _, state| {
+            state.check_idle_blank();
+            smithay::reexports::calloop::timer::TimeoutAction::ToDuration(wayland::session::IDLE_CHECK_INTERVAL)
+        },
+    )?;
 
     let owns_session = backend == Backend::Tty;
     match backend {
@@ -54,9 +61,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(error) = state.start_xwayland(&loop_handle) {
         tracing::warn!(?error, "failed to start Xwayland");
     }
+    state.start_gtk_frames();
 
     if owns_session {
         state.import_session_environment();
+        state.run_autostart();
     }
 
     match spawn::parse_initial_command(env::args_os().skip(1)) {
@@ -64,6 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => state.spawn_terminal(),
     }
 
+    compositor::watchdog::start(&event_loop.handle())?;
     event_loop.run(None, &mut state, |state| {
         state.sync_x11_window_positions();
         state.restore_clipboard_if_orphaned();

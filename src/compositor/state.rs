@@ -111,10 +111,22 @@ pub struct Lucompositor {
     pub(crate) idle_inhibitors: IdleInhibitors,
     pub session_lock_state: SessionLockManagerState,
     pub(crate) session_lock: SessionLock,
+    pub(crate) last_activity: std::time::Instant,
+    pub(crate) screen_blanked: bool,
+    pub(crate) redraw_ping: Option<Ping>,
     pub image_capture_source_state: ImageCaptureSourceState,
     pub output_capture_source_state: OutputCaptureSourceState,
     pub image_copy_capture_state: ImageCopyCaptureState,
     pub(crate) capture: CaptureState,
+    pub(crate) gtk_frames: crate::frames::gtk_frames::GtkFrames,
+    pub(crate) decoration_hover: Option<(WlSurface, crate::core::settings::TitlebarButton)>,
+    pub(crate) decoration_pressed: Option<(WlSurface, crate::core::settings::TitlebarButton)>,
+    pub(crate) renderer_context:
+        Option<smithay::backend::renderer::ContextId<smithay::backend::renderer::gles::GlesTexture>>,
+    pub(crate) animations: crate::frames::window_animations::WindowAnimations,
+    pub(crate) decoration_fades: crate::frames::decoration::DecorationFades,
+    pub(crate) decoration_recipes:
+        std::collections::HashMap<WlSurface, Vec<crate::frames::window_animations::DecorationPiece>>,
     pub fractional_scale_manager_state: FractionalScaleManagerState,
     pub layer_shell_state: WlrLayerShellState,
     pub xwayland_shell_state: XWaylandShellState,
@@ -125,12 +137,15 @@ pub struct Lucompositor {
     pub seat_state: SeatState<Lucompositor>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
+    pub ext_data_control_state: smithay::wayland::selection::ext_data_control::DataControlState,
+    pub wlr_data_control_state: smithay::wayland::selection::wlr_data_control::DataControlState,
     pub popups: PopupManager,
     pub popup_grab: Option<PopupGrab<Lucompositor>>,
     pub popup_return_focus: Option<WlSurface>,
 
     pub seat: Seat<Self>,
     pub shortcut_keys: HashSet<Keycode>,
+    pub(crate) media_key_repeat: Option<(Keycode, smithay::reexports::calloop::RegistrationToken)>,
     pub pending_placement: HashSet<WlSurface>,
     pub cascade_index: usize,
     pub maximized_windows: HashMap<WlSurface, Rectangle<i32, Logical>>,
@@ -230,6 +245,18 @@ impl Lucompositor {
 
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        let ext_data_control_state =
+            smithay::wayland::selection::ext_data_control::DataControlState::new::<Self, _>(
+                &dh,
+                Some(&primary_selection_state),
+                client_is_unsandboxed,
+            );
+        let wlr_data_control_state =
+            smithay::wayland::selection::wlr_data_control::DataControlState::new::<Self, _>(
+                &dh,
+                Some(&primary_selection_state),
+                client_is_unsandboxed,
+            );
 
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
@@ -262,6 +289,7 @@ impl Lucompositor {
         }
 
         seat.add_pointer();
+        seat.add_touch();
 
         let space = Space::default();
 
@@ -312,16 +340,28 @@ impl Lucompositor {
             idle_inhibitors: IdleInhibitors::default(),
             session_lock_state,
             session_lock: SessionLock::default(),
+            last_activity: std::time::Instant::now(),
+            screen_blanked: false,
+            redraw_ping: None,
             image_capture_source_state,
             output_capture_source_state,
             image_copy_capture_state,
             capture: CaptureState::default(),
+            gtk_frames: Default::default(),
+            decoration_hover: None,
+            decoration_pressed: None,
+            renderer_context: None,
+            animations: Default::default(),
+            decoration_recipes: Default::default(),
+            decoration_fades: Default::default(),
             fractional_scale_manager_state,
             shm_state,
             output_manager_state,
             seat_state,
             data_device_state,
             primary_selection_state,
+            ext_data_control_state,
+            wlr_data_control_state,
             popups,
             popup_grab: None,
             popup_return_focus: None,
@@ -331,6 +371,7 @@ impl Lucompositor {
             xdisplay: None,
             seat,
             shortcut_keys: HashSet::new(),
+            media_key_repeat: None,
             pending_placement: HashSet::new(),
             cascade_index: 0,
             maximized_windows: HashMap::new(),
@@ -447,11 +488,20 @@ impl Lucompositor {
             return Some(hit);
         }
 
-        self.space.element_under(pos).and_then(|(window, location)| {
-            window
-                .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
-                .map(|(s, p)| (s, (p + location).to_f64()))
-        })
+        for window in self.space.elements().rev() {
+            if let Some(location) = self.space.element_location(window) {
+                let render_location = location - window.geometry().loc;
+                if let Some((surface, point)) =
+                    window.surface_under(pos - render_location.to_f64(), WindowSurfaceType::ALL)
+                {
+                    return Some((surface, (point + render_location).to_f64()));
+                }
+            }
+            if self.decoration_contains(window, pos) {
+                return None;
+            }
+        }
+        None
     }
 }
 

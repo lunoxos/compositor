@@ -28,7 +28,7 @@ pub(super) fn render_output_frame(
     fallback_color: [f32; 4],
 ) -> (RepaintOutcome, bool) {
     let fullscreen_space = state.fullscreen_space_for_output(output);
-    let clear_color = frame_clear_color(fullscreen_space.is_some(), fallback_color);
+    let clear_color = frame_clear_color(fullscreen_space.is_some() || state.screen_blanked, fallback_color);
     let Some(output_geometry) = state.space.output_geometry(output) else {
         tracing::warn!(output = %output.name(), "DRM output is not mapped in the compositor space");
         return (RepaintOutcome::Failed, false);

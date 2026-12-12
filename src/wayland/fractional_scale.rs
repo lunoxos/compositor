@@ -60,8 +60,10 @@ pub(crate) fn set_surface_tree_preferred_scale(root: &WlSurface, scale: f64) {
         root,
         (),
         |_, _, _| TraversalAction::DoChildren(()),
-        |surface, _, _| {
-            set_surface_preferred_scale(surface, scale);
+        |_, states, _| {
+            fractional_scale::with_fractional_scale(states, |fractional_scale| {
+                fractional_scale.set_preferred_scale(scale);
+            });
         },
         |_, _, _| true,
     );

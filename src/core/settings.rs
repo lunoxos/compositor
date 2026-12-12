@@ -31,7 +31,78 @@ pub struct CompositorSettings {
     titlebar: Rc<TitlebarSettings>,
     drag: DragSettings,
     disable_server_side_decorations: bool,
+    disable_window_shadows: bool,
+    animation: AnimationSettings,
     fallback_color: [f32; 4],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnimationSettings {
+    pub enabled: bool,
+    pub dialogs: bool,
+    pub menus: bool,
+    pub startup: bool,
+    pub windows: bool,
+    pub open: bool,
+    pub close: bool,
+    pub minimize: bool,
+    pub resize: bool,
+    pub speed: f64,
+}
+
+impl AnimationSettings {
+    pub const OFF: Self = Self {
+        enabled: false,
+        dialogs: false,
+        menus: false,
+        startup: false,
+        windows: false,
+        open: false,
+        close: false,
+        minimize: false,
+        resize: false,
+        speed: 1.0,
+    };
+
+    pub fn window_open(&self) -> bool {
+        self.enabled && self.windows && self.open
+    }
+
+    pub fn window_close(&self) -> bool {
+        self.enabled && self.windows && self.close
+    }
+
+    pub fn window_minimize(&self) -> bool {
+        self.enabled && self.windows && self.minimize
+    }
+
+    pub fn window_resize(&self) -> bool {
+        self.enabled && self.windows && self.resize
+    }
+
+    pub fn dialog_effects(&self) -> bool {
+        self.enabled && self.dialogs
+    }
+
+    pub fn menu_effects(&self) -> bool {
+        self.enabled && self.menus
+    }
+
+    pub fn startup_effect(&self) -> bool {
+        self.enabled && self.startup
+    }
+
+    pub fn widget_transitions(&self) -> bool {
+        self.enabled
+    }
+}
+
+pub fn animation_speed_factor(name: &str) -> f64 {
+    match name {
+        "slower" => 1.5,
+        "faster" => 2.0 / 3.0,
+        _ => 1.0,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -87,6 +158,7 @@ pub struct PointerSettings {
     pub speed: f64,
     pub accel_profile: PointerAccelProfile,
     pub left_handed: bool,
+    pub middle_click_emulation: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,6 +371,8 @@ impl CompositorSettings {
                 edge_snapping: true,
             },
             disable_server_side_decorations: false,
+            disable_window_shadows: false,
+            animation: AnimationSettings::OFF,
             fallback_color: [0.0, 0.0, 0.0, 1.0],
         };
         loaded.reload_keybindings();
@@ -318,6 +392,23 @@ impl CompositorSettings {
         };
         self.disable_server_side_decorations =
             self.settings.boolean("disable-server-side-decorations");
+        self.disable_window_shadows = self.settings.boolean("disable-window-shadows");
+        let gnome_animations = self
+            .interface_settings
+            .as_ref()
+            .is_none_or(|interface| interface.boolean("enable-animations"));
+        self.animation = AnimationSettings {
+            enabled: gnome_animations && self.settings.boolean("animations"),
+            dialogs: self.settings.boolean("dialog-animations"),
+            menus: self.settings.boolean("menu-animations"),
+            startup: self.settings.boolean("startup-animation"),
+            windows: self.settings.boolean("window-animations"),
+            open: self.settings.boolean("open-animation"),
+            close: self.settings.boolean("close-animation"),
+            minimize: self.settings.boolean("minimize-animation"),
+            resize: self.settings.boolean("resize-animation"),
+            speed: animation_speed_factor(&self.settings.string("window-animation-speed")),
+        };
         self.fallback_color = parse_hex_color(&self.settings.string("fallback-color"))
             .unwrap_or_else(|error| {
                 tracing::warn!(%error, "invalid fallback-color; using black");
@@ -383,23 +474,14 @@ impl CompositorSettings {
     pub fn appearance(&self) -> AppearanceSettings {
         let gnome = self.interface_settings.as_ref();
         let resolve_string = |key: &str, default: &str| {
-            let local = self.settings.string(key);
-            if !local.trim().is_empty() {
-                return local.trim().to_string();
-            }
             gnome
                 .map(|settings| settings.string(key).trim().to_string())
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| default.to_string())
         };
-        let local_size = self.settings.uint("cursor-size");
-        let cursor_size = if local_size > 0 {
-            local_size
-        } else {
-            gnome
-                .and_then(|settings| u32::try_from(settings.int("cursor-size")).ok())
-                .unwrap_or(0)
-        };
+        let cursor_size = gnome
+            .and_then(|settings| u32::try_from(settings.int("cursor-size")).ok())
+            .unwrap_or(0);
 
         AppearanceSettings {
             gtk_theme: resolve_string("gtk-theme", DEFAULT_GTK_THEME),
@@ -419,6 +501,14 @@ impl CompositorSettings {
 
     pub fn disable_server_side_decorations(&self) -> bool {
         self.disable_server_side_decorations
+    }
+
+    pub fn disable_window_shadows(&self) -> bool {
+        self.disable_window_shadows
+    }
+
+    pub fn animation(&self) -> AnimationSettings {
+        self.animation
     }
 
     fn read_titlebar(&self) -> TitlebarSettings {
@@ -481,6 +571,11 @@ impl CompositorSettings {
         }
     }
 
+    pub fn screen_blank_timeout(&self) -> Option<std::time::Duration> {
+        let seconds = self.settings.uint("screen-blank-timeout");
+        (seconds > 0).then(|| std::time::Duration::from_secs(u64::from(seconds)))
+    }
+
     pub fn attach_modal_dialogs(&self) -> bool {
         self.settings.boolean("attach-modal-dialogs")
     }
@@ -532,6 +627,7 @@ impl CompositorSettings {
             speed,
             accel_profile,
             left_handed: self.settings.boolean("left-handed-pointer"),
+            middle_click_emulation: self.settings.boolean("middle-click-emulation"),
         }
     }
 
@@ -711,15 +807,41 @@ fn watched_settings(notify: &Rc<dyn Fn()>) -> Result<WatchedSettings, Box<dyn Er
     })
 }
 
+const COMPILED_SCHEMAS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/gschemas.compiled"));
+
+fn embedded_schema_dir() -> Result<&'static std::path::Path, String> {
+    static DIR: std::sync::OnceLock<Result<std::path::PathBuf, String>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| schema_dir_from(COMPILED_SCHEMAS, "lucompositor"))
+        .as_deref()
+        .map_err(Clone::clone)
+}
+
+fn schema_dir_from(compiled: &'static [u8], name: &str) -> Result<std::path::PathBuf, String> {
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|dir| !dir.is_empty())
+        .ok_or("XDG_RUNTIME_DIR is not set")?;
+    let hash = compiled
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    let dir = std::path::Path::new(&runtime_dir).join(format!("{name}-schemas-{hash:016x}"));
+    let file = dir.join("gschemas.compiled");
+    if std::fs::read(&file).ok().as_deref() == Some(compiled) {
+        return Ok(dir);
+    }
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let partial = dir.join(format!("gschemas.compiled.{}", std::process::id()));
+    std::fs::write(&partial, compiled).map_err(|error| error.to_string())?;
+    std::fs::rename(&partial, &file).map_err(|error| error.to_string())?;
+    Ok(dir)
+}
+
 fn find_compiled_schema(
     id: &str,
     parent: Option<&SettingsSchemaSource>,
 ) -> Result<SettingsSchema, Box<dyn Error>> {
-    let source = SettingsSchemaSource::from_directory(
-        env!("LUCOMPOSITOR_SCHEMA_DIR"),
-        parent,
-        false,
-    )?;
+    let source = SettingsSchemaSource::from_directory(embedded_schema_dir()?, parent, false)?;
     Ok(source.lookup(id, true).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,

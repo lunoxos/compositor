@@ -13,19 +13,28 @@
     };
 
     #[test]
-    fn compositor_titlebar_sits_above_the_app_and_the_border_wraps_it() {
+    fn compositor_titlebar_sits_above_the_app_with_no_border_around_it() {
         let content = Rectangle::new((100, 200).into(), (800, 600).into());
         let frame = decoration_frame(content);
-        assert_eq!(frame, Rectangle::new((98, 172).into(), (804, 630).into()));
+        assert_eq!(frame, Rectangle::new((100, 174).into(), (800, 626).into()));
 
         let titlebar = decoration_titlebar(content);
-        assert_eq!(titlebar, Rectangle::new((98, 172).into(), (804, 28).into()));
+        assert_eq!(titlebar, Rectangle::new((100, 174).into(), (800, 26).into()));
 
         assert_eq!(
             decorated_content_size(frame.size),
             content.size
         );
         assert_eq!(decorated_frame_size(content.size), frame.size);
+    }
+
+    #[test]
+    fn the_titlebar_is_exactly_as_wide_as_the_window_and_touches_it() {
+        let content = Rectangle::new((100, 200).into(), (800, 600).into());
+        let titlebar = decoration_titlebar(content);
+        assert_eq!(titlebar.loc.x, content.loc.x);
+        assert_eq!(titlebar.size.w, content.size.w);
+        assert_eq!(titlebar.loc.y + titlebar.size.h, content.loc.y);
     }
 
     #[test]
@@ -247,11 +256,11 @@
         let at = |x: f64, y: f64| resize_edge_at(content, Point::from((x, y)));
 
         assert_eq!(at(98.5, 500.0), Some(ResizeEdge::LEFT));
-        assert_eq!(at(95.0, 500.0), Some(ResizeEdge::LEFT));
+        assert_eq!(at(96.5, 500.0), Some(ResizeEdge::LEFT));
         assert_eq!(at(901.0, 500.0), Some(ResizeEdge::RIGHT));
         assert_eq!(at(500.0, 801.0), Some(ResizeEdge::BOTTOM));
         assert_eq!(at(500.0, 173.0), Some(ResizeEdge::TOP));
-        assert_eq!(at(500.0, 169.0), Some(ResizeEdge::TOP));
+        assert_eq!(at(500.0, 171.0), Some(ResizeEdge::TOP));
 
         assert_eq!(at(99.0, 173.0), Some(ResizeEdge::TOP_LEFT));
         assert_eq!(at(900.0, 173.0), Some(ResizeEdge::TOP_RIGHT));
@@ -298,4 +307,21 @@
         state.settings.poll();
         state.reconcile_workspace_count();
         assert_eq!(state.active_workspace, 0);
+    }
+
+    #[test]
+    fn changing_display_scale_with_windows_open_does_not_freeze_the_compositor() {
+        use crate::compositor::{ClientState, test_support::TestClient};
+        let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+        state.attach_output(&virtual_output("eDP-1", 1920, 1080));
+        let mut client = TestClient::connect(&mut event_loop, &mut state, ClientState::default());
+        let toplevel = client.create_toplevel(&mut event_loop, &mut state, None);
+        client.attach_buffer(&mut event_loop, &mut state, &toplevel, 320, 240);
+
+        state.settings.set_boolean_for_test("enable-fractional-scaling", false);
+        state.settings.poll();
+        state.sync_output_scale();
+        state.update_fractional_scales_for_all_surfaces(1.5);
+        client.pump(&mut event_loop, &mut state);
+        assert!(state.window_for_surface(&crate::compositor::test_support::server_surface(&state, &toplevel)).is_some());
     }

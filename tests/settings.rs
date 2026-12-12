@@ -245,6 +245,7 @@ fn touchpad_and_edge_snapping_settings_apply_after_a_change() {
     assert_eq!(defaults.speed, 0.0);
     assert_eq!(defaults.accel_profile, PointerAccelProfile::Adaptive);
     assert!(!defaults.left_handed);
+    assert!(!defaults.middle_click_emulation);
 
     settings.settings.set_boolean("edge-snapping", false).unwrap();
     settings.settings.set_boolean("tap-to-click", false).unwrap();
@@ -258,6 +259,10 @@ fn touchpad_and_edge_snapping_settings_apply_after_a_change() {
         .settings
         .set_boolean("left-handed-pointer", true)
         .unwrap();
+    settings
+        .settings
+        .set_boolean("middle-click-emulation", true)
+        .unwrap();
 
     settings.poll();
     assert!(!settings.drag().edge_snapping);
@@ -267,6 +272,7 @@ fn touchpad_and_edge_snapping_settings_apply_after_a_change() {
     assert_eq!(updated.speed, 0.5);
     assert_eq!(updated.accel_profile, PointerAccelProfile::Flat);
     assert!(updated.left_handed);
+    assert!(updated.middle_click_emulation);
 }
 
 
@@ -374,6 +380,16 @@ fn disable_server_side_decorations_is_off_by_default_and_applies_after_a_change(
 }
 
 #[test]
+fn window_shadows_are_on_by_default_and_can_be_switched_off_live() {
+    let (mut settings, _) = memory_settings();
+    assert!(!settings.disable_window_shadows());
+
+    settings.settings.set_boolean("disable-window-shadows", true).unwrap();
+    settings.poll();
+    assert!(settings.disable_window_shadows());
+}
+
+#[test]
 fn settings_are_not_reloaded_when_nothing_changed() {
     let (mut settings, _) = memory_settings();
     settings.poll();
@@ -467,19 +483,89 @@ fn a_stale_system_wide_schema_never_shadows_the_one_built_with_the_compositor() 
     loaded_keys.sort();
     assert_eq!(loaded_keys, built_keys);
     assert!(loaded.has_key("disable-server-side-decorations"));
-    assert!(loaded.has_key("cursor-size"));
+    assert!(loaded.has_key("screen-blank-timeout"));
 }
 
 #[test]
-fn the_gnome_cursor_size_is_used_when_lunox_has_no_size_of_its_own() {
+fn the_cursor_theme_and_size_come_from_the_desktop_wide_gnome_settings() {
     let (settings, _) = memory_settings();
     let Some(gnome) = settings.interface_settings.as_ref() else {
         return;
     };
-    settings.settings.set_uint("cursor-size", 0).unwrap();
     gnome.set_int("cursor-size", 48).unwrap();
-    assert_eq!(settings.appearance().cursor_size, 48);
+    gnome.set_string("cursor-theme", "Adwaita").unwrap();
+    gnome.set_string("gtk-theme", "Adwaita-dark").unwrap();
+    let appearance = settings.appearance();
+    assert_eq!(appearance.cursor_size, 48);
+    assert_eq!(appearance.cursor_theme, "Adwaita");
+    assert_eq!(appearance.gtk_theme, "Adwaita-dark");
+}
 
-    settings.settings.set_uint("cursor-size", 32).unwrap();
-    assert_eq!(settings.appearance().cursor_size, 32);
+#[test]
+fn lunox_has_no_theme_settings_of_its_own_that_could_disagree_with_apps() {
+    let schema = test_schema(SCHEMA_ID);
+    for key in ["gtk-theme", "icon-theme", "cursor-theme", "cursor-size"] {
+        assert!(!schema.has_key(key), "{key} must come from org.gnome.desktop.interface");
+    }
+}
+
+#[test]
+fn volume_brightness_and_playback_keys_work_out_of_the_box() {
+    let (settings, _) = memory_settings();
+    let cases = [
+        (Keysym::XF86_AudioRaiseVolume, Action::VolumeUp),
+        (Keysym::XF86_AudioLowerVolume, Action::VolumeDown),
+        (Keysym::XF86_AudioMute, Action::VolumeMute),
+        (Keysym::XF86_AudioMicMute, Action::MicMute),
+        (Keysym::XF86_MonBrightnessUp, Action::BrightnessUp),
+        (Keysym::XF86_MonBrightnessDown, Action::BrightnessDown),
+        (Keysym::XF86_AudioPlay, Action::MediaPlayPause),
+        (Keysym::XF86_AudioPause, Action::MediaPlayPause),
+        (Keysym::XF86_AudioNext, Action::MediaNext),
+        (Keysym::XF86_AudioPrev, Action::MediaPrevious),
+    ];
+    for (key, action) in cases {
+        assert_eq!(pressed(&settings, key, false, false), Some(Binding::Action(action)), "{key:?}");
+    }
+}
+
+#[test]
+fn every_kind_of_animation_is_on_by_default_at_gnome_speed() {
+    let (settings, _) = memory_settings();
+    let animation = settings.animation();
+    assert!(animation.window_open() && animation.window_close());
+    assert!(animation.window_minimize() && animation.window_resize());
+    assert!(animation.dialog_effects() && animation.menu_effects() && animation.startup_effect());
+    assert_eq!(animation.speed, 1.0);
+}
+
+#[test]
+fn each_kind_of_animation_can_be_switched_off_on_its_own_or_all_at_once() {
+    let (mut settings, _) = memory_settings();
+    settings.settings.set_boolean("close-animation", false).unwrap();
+    settings.poll();
+    let animation = settings.animation();
+    assert!(!animation.window_close());
+    assert!(animation.window_open());
+
+    settings.settings.set_boolean("window-animations", false).unwrap();
+    settings.poll();
+    assert!(!settings.animation().window_open());
+    assert!(settings.animation().dialog_effects());
+
+    settings.settings.set_boolean("animations", false).unwrap();
+    settings.poll();
+    assert!(!settings.animation().dialog_effects());
+    assert!(!settings.animation().startup_effect());
+}
+
+#[test]
+fn window_animation_speed_scales_gnome_timings() {
+    let (mut settings, _) = memory_settings();
+    settings.settings.set_string("window-animation-speed", "slower").unwrap();
+    settings.poll();
+    assert_eq!(settings.animation().speed, 1.5);
+    settings.settings.set_string("window-animation-speed", "faster").unwrap();
+    settings.poll();
+    assert!((settings.animation().speed - 2.0 / 3.0).abs() < 1e-9);
 }
