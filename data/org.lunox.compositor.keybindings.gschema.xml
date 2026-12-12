@@ -156,6 +156,23 @@
       <default>['XF86AudioPrev']</default>
       <summary>Go back to the previous track</summary>
     </key>
+    <key name="lock-screen" type="as">
+      <default>['&lt;Super&gt;l']</default>
+      <summary>Lock the screen</summary>
+    </key>
+    <key name="power-button" type="as">
+      <default>['XF86PowerOff']</default>
+      <summary>Power button</summary>
+      <description>Does what org.gnome.settings-daemon.plugins.power power-button-action says; suspends when that setting is missing.</description>
+    </key>
+    <key name="suspend" type="as">
+      <default>['XF86Suspend', 'XF86Sleep']</default>
+      <summary>Suspend the computer</summary>
+    </key>
+    <key name="hibernate" type="as">
+      <default>['XF86Hibernate']</default>
+      <summary>Hibernate the computer</summary>
+    </key>
     <key name="media-play-pause" type="as">
       <default>['XF86AudioPlay', 'XF86AudioPause']</default>
       <summary>Play or pause media</summary>

@@ -14,6 +14,7 @@ use std::{cell::Cell, cell::RefCell, error::Error, io, rc::Rc};
 const SCHEMA_ID: &str = "org.lunox.compositor";
 const KEYBINDINGS_SCHEMA_ID: &str = "org.lunox.compositor.keybindings";
 const GNOME_WM_SCHEMA_ID: &str = "org.gnome.desktop.wm.preferences";
+const GNOME_POWER_SCHEMA_ID: &str = "org.gnome.settings-daemon.plugins.power";
 const GNOME_INTERFACE_SCHEMA_ID: &str = "org.gnome.desktop.interface";
 const CUSTOM_KEYBINDING_SCHEMA_ID: &str = "org.lunox.compositor.keybindings.custom-keybinding";
 const CUSTOM_KEYBINDING_PATH: &str = "/org/lunox/compositor/keybindings/custom-keybindings/";
@@ -509,6 +510,19 @@ impl CompositorSettings {
 
     pub fn animation(&self) -> AnimationSettings {
         self.animation
+    }
+
+    pub fn lock_command(&self) -> Vec<String> {
+        self.settings.strv("lock-command").iter().map(|part| part.to_string()).collect()
+    }
+
+    pub fn power_button_action(&self) -> Option<String> {
+        let schema = find_schema(GNOME_POWER_SCHEMA_ID).ok()?;
+        if !schema.has_key("power-button-action") {
+            return None;
+        }
+        let power = Settings::new_full(&schema, self.backend.as_ref(), None);
+        Some(power.string("power-button-action").to_string())
     }
 
     fn read_titlebar(&self) -> TitlebarSettings {

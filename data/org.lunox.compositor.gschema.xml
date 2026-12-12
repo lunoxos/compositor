@@ -98,6 +98,11 @@
       <summary>Enable workspaces</summary>
       <description>When disabled, all windows share a single desktop: workspace switching shortcuts are ignored and the taskbar hides its workspace switcher.</description>
     </key>
+    <key name="lock-command" type="as">
+      <default>[]</default>
+      <summary>Lock screen program</summary>
+      <description>Program and arguments that lock the screen through ext-session-lock. Empty tries swaylock -f, gtklock -d and waylock in that order.</description>
+    </key>
     <key name="screen-blank-timeout" type="u">
       <default>600</default>
       <range min="0" max="86400"/>

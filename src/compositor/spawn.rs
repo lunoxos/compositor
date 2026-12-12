@@ -32,6 +32,8 @@ const TERMINALS: &[(&str, &[&str])] = &[
 
 pub(crate) const SESSION_TARGET: &str = "lunox-session.target";
 
+pub(crate) const LOCK_SCREENS: &[(&str, &[&str])] = &[("swaylock", &["-f"]), ("gtklock", &["-d"]), ("waylock", &[])];
+
 pub(crate) const SESSION_START_SCRIPT: &str = "if command -v dbus-update-activation-environment >/dev/null 2>&1; then dbus-update-activation-environment --systemd \"$@\"; else systemctl --user import-environment \"$@\"; fi; systemctl --user start lunox-session.target";
 
 pub(crate) const ACTIVATION_ENVIRONMENT: &[&str] = &[
@@ -130,6 +132,44 @@ impl Lucompositor {
             command.args(args).stdout(Stdio::null()).stderr(Stdio::null());
             self.launch(command, program.to_string())
         });
+    }
+
+    pub(crate) fn lock_session(&mut self) {
+        if self.is_locked() {
+            return;
+        }
+        let custom = self.settings.lock_command();
+        if let Some((program, args)) = custom.split_first() {
+            let mut command = self.command(program);
+            command.args(args);
+            if let Err(error) = self.launch(command, program.clone()) {
+                tracing::error!(%error, %program, "could not start the lock screen");
+            }
+            return;
+        }
+        let started = run_first_available("lock screen", LOCK_SCREENS, |program, args| {
+            let mut command = self.command(program);
+            command.args(args);
+            self.launch(command, program.to_string())
+        });
+        if !started {
+            tracing::warn!("no lock screen program is installed; set org.lunox.compositor lock-command");
+        }
+    }
+
+    pub(crate) fn run_hardware_action(&mut self, action: crate::core::keybindings::Action) {
+        use crate::{compositor::logind::BRIGHTNESS_STEP_PERCENT, core::keybindings::Action};
+        let delta = match action {
+            Action::BrightnessUp => Some(BRIGHTNESS_STEP_PERCENT),
+            Action::BrightnessDown => Some(-BRIGHTNESS_STEP_PERCENT),
+            _ => None,
+        };
+        if delta.is_some_and(|delta| self.adjust_brightness(delta)) {
+            return;
+        }
+        if let Some(programs) = action.hardware_commands() {
+            self.run_hardware_command(action.key(), programs);
+        }
     }
 
     pub fn spawn_argv(&mut self, argv: &[OsString]) {

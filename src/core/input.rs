@@ -357,8 +357,8 @@ impl Lucompositor {
             Binding::Command(command) => return self.spawn_shell_command(command),
             Binding::Action(action) => action,
         };
-        if let Some(programs) = action.hardware_commands() {
-            return self.run_hardware_command(action.key(), programs);
+        if action.hardware_commands().is_some() {
+            return self.run_hardware_action(*action);
         }
         let focused = focused_window_surface(self);
         match action {
@@ -409,6 +409,13 @@ impl Lucompositor {
                     self.move_window_to_workspace(&surface, *index as usize);
                 }
             }
+            Action::LockScreen => self.lock_session(),
+            Action::PowerButton => {
+                let action = crate::compositor::logind::power_button_action(self.settings.power_button_action().as_deref());
+                self.power_action(action);
+            }
+            Action::Suspend => self.power_action(crate::compositor::logind::PowerAction::Suspend),
+            Action::Hibernate => self.power_action(crate::compositor::logind::PowerAction::Hibernate),
             _ => {}
         }
     }
@@ -429,9 +436,9 @@ pub(crate) fn media_key_repeat_timing(delay_ms: i32, rate_per_second: i32) -> Op
 impl Lucompositor {
     pub(crate) fn start_media_key_repeat(&mut self, keycode: smithay::input::keyboard::Keycode, action: Action) {
         self.stop_media_key_repeat(None);
-        let Some(programs) = action.hardware_commands() else {
+        if action.hardware_commands().is_none() {
             return;
-        };
+        }
         let Some((delay, interval)) =
             media_key_repeat_timing(self.applied_keyboard.repeat_delay, self.applied_keyboard.repeat_rate)
         else {
@@ -441,7 +448,7 @@ impl Lucompositor {
         let timer = smithay::reexports::calloop::timer::Timer::from_duration(delay);
         let inserted = self.handle.insert_source(timer, move |_, _, state| {
             repeats += 1;
-            state.run_hardware_command(action.key(), programs);
+            state.run_hardware_action(action);
             if repeats >= MAX_MEDIA_KEY_REPEATS {
                 state.media_key_repeat = None;
                 return smithay::reexports::calloop::timer::TimeoutAction::Drop;

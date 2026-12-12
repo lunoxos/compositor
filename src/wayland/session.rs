@@ -143,6 +143,7 @@ pub(crate) fn should_blank(
 impl Lucompositor {
     pub(crate) fn note_user_activity(&mut self) {
         self.last_activity = std::time::Instant::now();
+        self.set_idle_hint(false);
         if self.screen_blanked {
             self.screen_blanked = false;
             tracing::info!("screens woken by input");
@@ -162,6 +163,7 @@ impl Lucompositor {
         ) {
             tracing::info!("screens blanked after inactivity");
             self.screen_blanked = true;
+            self.set_idle_hint(true);
         }
     }
 

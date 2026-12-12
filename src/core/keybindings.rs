@@ -94,10 +94,14 @@ pub(crate) enum Action {
     MediaPlayPause,
     MediaNext,
     MediaPrevious,
+    LockScreen,
+    PowerButton,
+    Suspend,
+    Hibernate,
 }
 
 impl Action {
-    pub(crate) const ALL: [Action; 40] = [
+    pub(crate) const ALL: [Action; 44] = [
         Action::Terminal,
         Action::Quit,
         Action::CloseWindow,
@@ -138,6 +142,10 @@ impl Action {
         Action::MediaPlayPause,
         Action::MediaNext,
         Action::MediaPrevious,
+        Action::LockScreen,
+        Action::PowerButton,
+        Action::Suspend,
+        Action::Hibernate,
     ];
 
     pub(crate) fn key(self) -> &'static str {
@@ -166,6 +174,10 @@ impl Action {
             Action::MediaPlayPause => "media-play-pause",
             Action::MediaNext => "media-next",
             Action::MediaPrevious => "media-previous",
+            Action::LockScreen => "lock-screen",
+            Action::PowerButton => "power-button",
+            Action::Suspend => "suspend",
+            Action::Hibernate => "hibernate",
         }
     }
 
@@ -218,7 +230,12 @@ pub(crate) enum Binding {
 
 impl Binding {
     pub(crate) fn allowed_while_locked(&self) -> bool {
-        matches!(self, Binding::Action(action) if action.hardware_commands().is_some())
+        matches!(
+            self,
+            Binding::Action(action)
+                if action.hardware_commands().is_some()
+                    || matches!(action, Action::PowerButton | Action::Suspend | Action::Hibernate)
+        )
     }
 }
 

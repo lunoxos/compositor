@@ -1,4 +1,5 @@
 pub mod autostart;
+pub mod logind;
 pub mod spawn;
 mod settings_sync;
 pub mod state;

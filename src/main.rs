@@ -64,6 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     state.start_gtk_frames();
 
     if owns_session {
+        state.start_logind();
         state.start_systemd_session();
         state.run_autostart();
     }

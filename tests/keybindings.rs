@@ -148,11 +148,14 @@ fn default_tiling_and_workspace_shortcuts_are_all_valid() {
 }
 
 #[test]
-fn only_volume_brightness_and_playback_keys_work_on_the_lock_screen() {
+fn only_volume_brightness_playback_and_power_keys_work_on_the_lock_screen() {
     use super::Binding;
     assert!(Binding::Action(Action::VolumeUp).allowed_while_locked());
     assert!(Binding::Action(Action::MediaPlayPause).allowed_while_locked());
     assert!(Binding::Action(Action::BrightnessDown).allowed_while_locked());
+    assert!(Binding::Action(Action::PowerButton).allowed_while_locked());
+    assert!(Binding::Action(Action::Suspend).allowed_while_locked());
+    assert!(!Binding::Action(Action::LockScreen).allowed_while_locked());
     assert!(!Binding::Action(Action::CloseWindow).allowed_while_locked());
     assert!(!Binding::Action(Action::Terminal).allowed_while_locked());
     assert!(!Binding::Action(Action::Quit).allowed_while_locked());
