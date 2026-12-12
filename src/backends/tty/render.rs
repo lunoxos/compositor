@@ -81,7 +81,20 @@ pub(super) fn render_output_frame(
     if result.is_empty {
         return (RepaintOutcome::NoDamage, false);
     }
-    match drm_output.queue_frame(()) {
+    let mut presentation = smithay::desktop::utils::OutputPresentationFeedback::new(output);
+    for window in state.space.elements() {
+        if state.space.outputs_for_element(window).contains(output) {
+            window.take_presentation_feedback(&mut presentation, surface_primary_scanout_output, |surface, _| {
+                smithay::desktop::utils::surface_presentation_feedback_flags_from_states(surface, None, &result.states)
+            });
+        }
+    }
+    for layer in smithay::desktop::layer_map_for_output(output).layers() {
+        layer.take_presentation_feedback(&mut presentation, surface_primary_scanout_output, |surface, _| {
+            smithay::desktop::utils::surface_presentation_feedback_flags_from_states(surface, None, &result.states)
+        });
+    }
+    match drm_output.queue_frame(Some(presentation)) {
         Ok(()) => (RepaintOutcome::Submitted, true),
         Err(error) => {
             tracing::warn!(?error, output = %output.name(), "failed to queue DRM frame");

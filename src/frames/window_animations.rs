@@ -52,6 +52,7 @@ pub struct Snapshot {
 
 pub struct PendingResize {
     from: Rectangle<i32, Logical>,
+    dragged: bool,
     ghost: Option<Snapshot>,
     requested: Instant,
 }
@@ -93,7 +94,10 @@ pub struct WindowAnimations {
 
 impl WindowAnimations {
     pub fn pending_resize_from(&self, surface: &WlSurface) -> Option<Rectangle<i32, Logical>> {
-        self.pending_resize.get(surface).map(|pending| pending.from)
+        self.pending_resize
+            .get(surface)
+            .filter(|pending| !pending.dragged)
+            .map(|pending| pending.from)
     }
 
     pub fn dim_level(&self, surface: &WlSurface, now: Instant) -> f32 {
@@ -276,18 +280,19 @@ impl Lucompositor {
         );
     }
 
-    pub(crate) fn begin_resize_animation(&mut self, window: &Window) {
+    pub(crate) fn begin_resize_animation(&mut self, window: &Window, dragged: bool) {
         if !self.settings.animation().window_resize() {
             return;
         }
         let (Some(surface), Some(from)) = (managed_surface(window), self.visual_frame(window)) else {
             return;
         };
-        let ghost = self.window_snapshot(window);
+        let ghost = if dragged { None } else { self.window_snapshot(window) };
         self.animations.pending_resize.insert(
             surface,
             PendingResize {
                 from,
+                dragged,
                 ghost,
                 requested: Instant::now(),
             },
@@ -381,6 +386,25 @@ impl Lucompositor {
                     let Some(entry) = self.animations.pending_resize.remove(&surface) else {
                         continue;
                     };
+                    if entry.dragged {
+                        let pointer = self.seat.get_pointer().map(|pointer| pointer.current_location());
+                        let frame_f = frame.to_f64();
+                        let anchor = pointer.map_or((0.5, 0.0), |pointer| {
+                            (
+                                ((pointer.x - frame_f.loc.x) / frame_f.size.w.max(1.0)).clamp(0.0, 1.0),
+                                ((pointer.y - frame_f.loc.y) / frame_f.size.h.max(1.0)).clamp(0.0, 1.0),
+                            )
+                        });
+                        let start_scale = (
+                            f64::from(entry.from.size.w) / f64::from(frame.size.w.max(1)),
+                            f64::from(entry.from.size.h) / f64::from(frame.size.h.max(1)),
+                        );
+                        self.animations.live.insert(
+                            surface,
+                            Running::new(Effect::Shrink { start_scale, anchor }, now, animation.speed),
+                        );
+                        continue;
+                    }
                     self.animations.live.insert(
                         surface.clone(),
                         Running::new(Effect::Resize { from: entry.from }, now, animation.speed),

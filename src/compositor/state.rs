@@ -114,6 +114,10 @@ pub struct Lucompositor {
     pub(crate) redraw_hook: Option<Box<dyn FnMut(&mut Lucompositor)>>,
     pub(crate) logind: Option<crate::compositor::logind::Logind>,
     pub(crate) xdg_dialog_state: smithay::wayland::shell::xdg::dialog::XdgDialogState,
+    pub(crate) presentation_state: smithay::wayland::presentation::PresentationState,
+    pub(crate) fifo_manager_state: smithay::wayland::fifo::FifoManagerState,
+    pub(crate) commit_timing_manager_state: smithay::wayland::commit_timing::CommitTimingManagerState,
+    pub(crate) monotonic_clock: smithay::utils::Clock<smithay::utils::Monotonic>,
     pub(crate) safe_mode: crate::compositor::safe_mode::SafeMode,
     pub(crate) crash_dialog: Option<crate::frames::crash_dialog::CrashDialog>,
     pub(crate) restart_requested: bool,
@@ -235,6 +239,9 @@ impl Lucompositor {
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let presentation_state = smithay::wayland::presentation::PresentationState::new::<Self>(&dh, 1);
+        let fifo_manager_state = smithay::wayland::fifo::FifoManagerState::new::<Self>(&dh);
+        let commit_timing_manager_state = smithay::wayland::commit_timing::CommitTimingManagerState::new::<Self>(&dh);
         let xdg_dialog_state = smithay::wayland::shell::xdg::dialog::XdgDialogState::new::<Self>(&dh);
         let decoration_state = XdgDecorationState::new::<Self>(&dh);
         let activation_state = XdgActivationState::new::<Self>(&dh);
@@ -372,6 +379,10 @@ impl Lucompositor {
             redraw_hook: None,
             logind: None,
             xdg_dialog_state,
+            presentation_state,
+            fifo_manager_state,
+            commit_timing_manager_state,
+            monotonic_clock: smithay::utils::Clock::new(),
             safe_mode: Default::default(),
             crash_dialog: None,
             restart_requested: false,

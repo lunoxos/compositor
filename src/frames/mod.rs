@@ -14,7 +14,7 @@ use smithay::{
     desktop::{PopupManager, layer_map_for_output, utils::send_frames_surface_tree},
     input::pointer::CursorImageStatus,
     output::Output,
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     utils::IsAlive,
     wayland::{
         compositor::{SurfaceAttributes, TraversalAction, with_surface_tree_downward},
@@ -170,3 +170,65 @@ pub fn send_frame_callbacks(
 #[cfg(test)]
 #[path = "../../tests/frames.rs"]
 mod tests;
+
+pub(crate) fn release_frame_barriers(state: &mut Lucompositor, output: &Output, frame_target: Duration) {
+    use smithay::{
+        utils::{Monotonic, Time},
+        wayland::{commit_timing::CommitTimerBarrierStateUserData, fifo::FifoBarrierCachedState},
+    };
+    let target: Time<Monotonic> = frame_target.into();
+    let first_output = state.space.outputs().next() == Some(output);
+    let mut roots: Vec<WlSurface> = Vec::new();
+    for window in state.space.elements() {
+        let outputs = state.space.outputs_for_element(window);
+        if (outputs.contains(output) || (first_output && outputs.is_empty()))
+            && let Some(surface) = window.wl_surface()
+        {
+            roots.push(surface.into_owned());
+        }
+    }
+    if first_output {
+        roots.extend(state.minimized_windows.values().filter_map(|minimized| minimized.window.wl_surface().map(|surface| surface.into_owned())));
+        roots.extend(state.hidden_workspace_windows.values().filter_map(|hidden| hidden.window.wl_surface().map(|surface| surface.into_owned())));
+    }
+    roots.extend(layer_map_for_output(output).layers().map(|layer| layer.wl_surface().clone()));
+    let mut popups = Vec::new();
+    for root in &roots {
+        popups.extend(PopupManager::popups_for_surface(root).map(|(popup, _)| popup.wl_surface().clone()));
+    }
+    roots.extend(popups);
+
+    let mut clients = Vec::new();
+    for root in &roots {
+        let released = std::cell::Cell::new(false);
+        with_surface_tree_downward(
+            root,
+            (),
+            |_, _, _| TraversalAction::DoChildren(()),
+            |_, states, _| {
+                if let Some(barrier) = states.cached_state.get::<FifoBarrierCachedState>().current().barrier.take() {
+                    barrier.signal();
+                    released.set(true);
+                }
+                if let Some(timers) = states.data_map.get::<CommitTimerBarrierStateUserData>()
+                    && timers.lock().unwrap().signal_until(target)
+                {
+                    released.set(true);
+                }
+            },
+            |_, _, _| true,
+        );
+        if released.get()
+            && let Some(client) = root.client()
+            && !clients.contains(&client)
+        {
+            clients.push(client);
+        }
+    }
+    let display_handle = state.display_handle.clone();
+    for client in clients {
+        let compositor_state =
+            <Lucompositor as smithay::wayland::compositor::CompositorHandler>::client_compositor_state(state, &client);
+        compositor_state.blocker_cleared(state, &display_handle);
+    }
+}

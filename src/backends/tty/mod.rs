@@ -45,8 +45,10 @@ use crate::{
 
 type TtyAllocator = GbmAllocator<DrmDeviceFd>;
 type TtyExporter = GbmFramebufferExporter<DrmDeviceFd>;
-type TtyOutputManager = DrmOutputManager<TtyAllocator, TtyExporter, (), DrmDeviceFd>;
-type TtyDrmOutput = DrmOutput<TtyAllocator, TtyExporter, (), DrmDeviceFd>;
+type TtyOutputManager =
+    DrmOutputManager<TtyAllocator, TtyExporter, Option<smithay::desktop::utils::OutputPresentationFeedback>, DrmDeviceFd>;
+type TtyDrmOutput =
+    DrmOutput<TtyAllocator, TtyExporter, Option<smithay::desktop::utils::OutputPresentationFeedback>, DrmDeviceFd>;
 
 struct TtyOutput {
     connector: connector::Handle,
@@ -351,9 +353,14 @@ pub fn init_tty(
     let drm_runtime = runtime.clone();
     event_loop
         .handle()
-        .insert_source(drm_notifier, move |event, _, state| {
+        .insert_source(drm_notifier, move |event, metadata, state| {
             match event {
                 DrmEvent::VBlank(crtc) => {
+                    let presented_at = match metadata.as_ref().map(|metadata| metadata.time) {
+                        Some(smithay::backend::drm::DrmEventTime::Monotonic(time)) => time,
+                        _ => Duration::from(state.monotonic_clock.now()),
+                    };
+                    let sequence = metadata.as_ref().map_or(0, |metadata| u64::from(metadata.sequence));
                     let finished = {
                         let mut runtime = drm_runtime.borrow_mut();
                         runtime
@@ -362,17 +369,28 @@ pub fn init_tty(
                             .find(|entry| entry.crtc == crtc || entry.drm_output.crtc() == crtc)
                             .map(|entry| {
                                 entry.frame_in_flight = false;
-                                if let Err(error) = entry.drm_output.frame_submitted() {
-                                    tracing::warn!(
+                                let refresh = output_frame_interval(&entry.output);
+                                match entry.drm_output.frame_submitted() {
+                                    Ok(Some(Some(mut feedback))) => feedback.presented(
+                                        smithay::utils::Time::<smithay::utils::Monotonic>::from(presented_at),
+                                        smithay::wayland::presentation::Refresh::Fixed(refresh),
+                                        sequence,
+                                        smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::Vsync
+                                            | smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::HwClock
+                                            | smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::HwCompletion,
+                                    ),
+                                    Ok(_) => {}
+                                    Err(error) => tracing::warn!(
                                         ?error,
                                         output = %entry.output.name(),
                                         "failed to complete DRM frame"
-                                    );
+                                    ),
                                 }
-                                entry.crtc
+                                (entry.crtc, entry.output.clone(), refresh)
                             })
                     };
-                    if let Some(crtc) = finished {
+                    if let Some((crtc, output, refresh)) = finished {
+                        crate::frames::release_frame_barriers(state, &output, presented_at + refresh);
                         render_crtc(&drm_runtime, state, crtc, None);
                     }
                 }
@@ -637,6 +655,8 @@ fn render_crtc(
                     post_repaint(outcome, || {
                         send_frame_callbacks(state, &entry.output, Some(Duration::from_secs(1)));
                     });
+                    let target = Duration::from(state.monotonic_clock.now()) + output_frame_interval(&entry.output);
+                    crate::frames::release_frame_barriers(state, &entry.output, target);
                 }
                 state
                     .wants_another_frame(&entry.output, std::time::Instant::now())

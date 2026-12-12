@@ -46,7 +46,7 @@ impl Lucompositor {
             return;
         };
 
-        self.begin_resize_animation(&window);
+        self.begin_resize_animation(&window, false);
         let tile_restore = self
             .tiled_windows
             .remove(wl_surface)
@@ -82,7 +82,7 @@ impl Lucompositor {
     ) -> Option<Point<i32, Logical>> {
         let restore_geometry = self.maximized_windows.remove(wl_surface);
         let window = self.window_for_surface(wl_surface)?;
-        self.begin_resize_animation(&window);
+        self.begin_resize_animation(&window, pointer_location.is_some());
         apply_window_state(
             &window,
             WindowStateUpdate {
@@ -149,7 +149,7 @@ impl Lucompositor {
         let Some(location) = self.space.element_location(&window) else {
             return;
         };
-        self.begin_resize_animation(&window);
+        self.begin_resize_animation(&window, false);
         let Some(usable_geometry) = target_output
             .or_else(|| self.output_for_window(&window))
             .and_then(|output| self.usable_geometry_for_output(&output))
@@ -201,7 +201,7 @@ impl Lucompositor {
             .remove(wl_surface)
             .map(|tiled| tiled.restore_geometry);
         let window = self.window_for_surface(wl_surface)?;
-        self.begin_resize_animation(&window);
+        self.begin_resize_animation(&window, pointer_location.is_some());
         apply_window_state(
             &window,
             WindowStateUpdate {

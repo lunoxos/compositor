@@ -211,7 +211,7 @@ fn render_winit_frame(runtime: &mut WinitRuntime, state: &mut Lucompositor, pace
         fullscreen_space.is_some() || state.screen_blanked,
         state.settings.fallback_color(),
     );
-    let damage = {
+    let (damage, states) = {
         let (renderer, mut framebuffer) = match backend.bind() {
             Ok(bound) => bound,
             Err(error) => {
@@ -258,7 +258,7 @@ fn render_winit_frame(runtime: &mut WinitRuntime, state: &mut Lucompositor, pace
             &render_elements,
             clear_color,
         ) {
-            Ok(result) => result.damage.cloned(),
+            Ok(result) => (result.damage.cloned(), result.states),
             Err(error) => {
                 tracing::warn!(?error, "failed to render winit frame");
                 return;
@@ -272,8 +272,29 @@ fn render_winit_frame(runtime: &mut WinitRuntime, state: &mut Lucompositor, pace
     }
 
     crate::frames::capture::capture_pending_frames(state, backend.renderer(), output);
+    let interval = frame_interval(output.current_mode().map_or(0, |mode| mode.refresh));
+    let now = Duration::from(state.monotonic_clock.now());
+    if damage.is_some() {
+        let shown_on: Output = output.clone();
+        let shown_on = &shown_on;
+        let mut presentation = smithay::desktop::utils::OutputPresentationFeedback::new(shown_on);
+        for window in state.space.elements() {
+            window.take_presentation_feedback(
+                &mut presentation,
+                |_, _| Some(shown_on.clone()),
+                |surface, _| smithay::desktop::utils::surface_presentation_feedback_flags_from_states(surface, None, &states),
+            );
+        }
+        presentation.presented(
+            smithay::utils::Time::<smithay::utils::Monotonic>::from(now),
+            smithay::wayland::presentation::Refresh::Fixed(interval),
+            0,
+            smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty(),
+        );
+    }
     if damage.is_some() || paced {
         send_frame_callbacks(state, output, Some(Duration::ZERO));
+        crate::frames::release_frame_barriers(state, output, now + interval);
     }
     if let Err(error) = state.display_handle.flush_clients() {
         tracing::warn!(?error, "failed to flush Wayland clients");

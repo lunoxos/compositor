@@ -87,6 +87,7 @@ pub enum Effect {
     Unminimize { source: Point<f64, Logical> },
     Resize { from: Rectangle<i32, Logical> },
     ResizeGhost { to: Rectangle<i32, Logical> },
+    Shrink { start_scale: (f64, f64), anchor: (f64, f64) },
 }
 
 impl Effect {
@@ -97,7 +98,7 @@ impl Effect {
             Effect::Close => CLOSE_WINDOW,
             Effect::CloseDialog => CLOSE_DIALOG,
             Effect::Minimize { .. } | Effect::Unminimize { .. } => MINIMIZE_WINDOW,
-            Effect::Resize { .. } | Effect::ResizeGhost { .. } => RESIZE_WINDOW,
+            Effect::Resize { .. } | Effect::ResizeGhost { .. } | Effect::Shrink { .. } => RESIZE_WINDOW,
         };
         scaled(base, speed)
     }
@@ -174,6 +175,18 @@ impl Effect {
                     ),
                     pivot: frame.loc,
                     offset: Point::from(((from.loc.x - frame.loc.x) * (1.0 - e), (from.loc.y - frame.loc.y) * (1.0 - e))),
+                }
+            }
+            Effect::Shrink { start_scale, anchor } => {
+                let e = ease_out_quad(t);
+                Look {
+                    alpha: 1.0,
+                    scale: (lerp(start_scale.0, 1.0, e), lerp(start_scale.1, 1.0, e)),
+                    pivot: Point::from((
+                        frame.loc.x + frame.size.w * anchor.0,
+                        frame.loc.y + frame.size.h * anchor.1,
+                    )),
+                    offset: zero,
                 }
             }
             Effect::ResizeGhost { to } => {

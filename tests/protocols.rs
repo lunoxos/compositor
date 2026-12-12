@@ -251,3 +251,19 @@ fn a_renderer_without_gpu_formats_does_not_advertise_buffer_sharing() {
     let app = connect(&mut event_loop, &mut state);
     assert!(!app.has_global("zwp_linux_dmabuf_v1"));
 }
+
+#[test]
+fn video_players_and_games_can_ask_for_precise_frame_timing() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    let app = connect(&mut event_loop, &mut state);
+    for global in ["wp_presentation", "wp_fifo_manager_v1", "wp_commit_timing_manager_v1"] {
+        assert!(app.has_global(global), "{global} is not offered");
+    }
+}
+
+#[test]
+fn apps_can_mark_their_dialogs_as_modal() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    let app = connect(&mut event_loop, &mut state);
+    assert!(app.has_global("xdg_wm_dialog_v1"));
+}

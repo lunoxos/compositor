@@ -121,3 +121,23 @@ fn a_parent_window_dims_slowly_behind_a_dialog_and_brightens_faster_when_it_clos
     let instant = Dim { dimmed: false, start, from: 0.0 }.toward(true, start, false);
     assert_eq!(instant.from, 1.0);
 }
+
+#[test]
+fn a_window_dragged_out_of_maximized_shrinks_toward_the_pointer_and_follows_it() {
+    let restored = Rectangle::new(Point::from((300, 50)), Size::from((800, 600)));
+    let shrink = Effect::Shrink {
+        start_scale: (2.4, 1.7),
+        anchor: (0.5, 0.05),
+    };
+    let start = shrink.look(restored, 0.0);
+    let grab = Point::from((300.0 + 400.0, 50.0 + 30.0));
+    assert_eq!(start.apply(grab), grab);
+    let (top_left, bottom_right) = corners(&start, restored);
+    assert!(close(bottom_right.x - top_left.x, 800.0 * 2.4));
+    assert!(shrink.look(restored, 1.0).is_identity());
+
+    let moved = Rectangle::new(Point::from((500, 200)), Size::from((800, 600)));
+    let later = shrink.look(moved, 0.5);
+    let grab_moved = Point::from((500.0 + 400.0, 200.0 + 30.0));
+    assert_eq!(later.apply(grab_moved), grab_moved);
+}
