@@ -8,7 +8,7 @@ use smithay::{
     desktop::layer_map_for_output,
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::calloop::{
-        EventLoop,
+        EventLoop, LoopHandle,
         timer::{TimeoutAction, Timer},
     },
     utils::Transform,
@@ -30,6 +30,34 @@ struct WinitRuntime {
     backend: WinitGraphicsBackend<GlesRenderer>,
     output: Output,
     damage_tracker: OutputDamageTracker,
+    ticking: bool,
+}
+
+fn start_winit_ticks(handle: &LoopHandle<'static, Lucompositor>, runtime: &Rc<RefCell<WinitRuntime>>) {
+    let interval = {
+        let mut runtime = runtime.borrow_mut();
+        if runtime.ticking {
+            return;
+        }
+        runtime.ticking = true;
+        frame_interval(runtime.output.current_mode().map_or(0, |mode| mode.refresh))
+    };
+    let tick_runtime = runtime.clone();
+    let inserted = handle.insert_source(Timer::from_duration(interval), move |_, _, state| {
+        let mut runtime = tick_runtime.borrow_mut();
+        render_winit_frame(&mut runtime, state, true);
+        let output = runtime.output.clone();
+        if state.wants_another_frame(&output, std::time::Instant::now()) {
+            TimeoutAction::ToDuration(frame_interval(output.current_mode().map_or(0, |mode| mode.refresh)))
+        } else {
+            runtime.ticking = false;
+            TimeoutAction::Drop
+        }
+    });
+    if let Err(error) = inserted {
+        tracing::warn!(error = %error.error, "failed to schedule nested repaints");
+        runtime.borrow_mut().ticking = false;
+    }
 }
 
 pub fn frame_interval(refresh_mhz: i32) -> Duration {
@@ -95,6 +123,7 @@ pub fn init_winit(
         backend,
         output,
         damage_tracker,
+        ticking: false,
     }));
     let import_runtime = Rc::downgrade(&runtime);
     state.share_gpu_buffers(
@@ -139,7 +168,7 @@ pub fn init_winit(
                 state.resize_maximized_windows_for_output(&output);
             }
             WinitEvent::Input(event) => state.process_input_event(event),
-            WinitEvent::Redraw => render_winit_frame(&mut event_runtime.borrow_mut(), state),
+            WinitEvent::Redraw => render_winit_frame(&mut event_runtime.borrow_mut(), state, true),
             WinitEvent::CloseRequested => {
                 state.loop_signal.stop();
             }
@@ -147,24 +176,30 @@ pub fn init_winit(
         };
     })?;
 
-    let first_interval = frame_interval(runtime.borrow().output.current_mode().map_or(0, |m| m.refresh));
-    event_loop
-        .handle()
-        .insert_source(Timer::from_duration(first_interval), move |_, _, state| {
-            let mut runtime = runtime.borrow_mut();
-            render_winit_frame(&mut runtime, state);
-            let refresh = runtime.output.current_mode().map_or(0, |mode| mode.refresh);
-            TimeoutAction::ToDuration(frame_interval(refresh))
-        })?;
+    let hook_runtime = runtime.clone();
+    let hook_handle = state.handle.clone();
+    state.redraw_hook = Some(Box::new(move |state| {
+        let Ok(mut runtime) = hook_runtime.try_borrow_mut() else {
+            return;
+        };
+        render_winit_frame(&mut runtime, state, false);
+        let output = runtime.output.clone();
+        drop(runtime);
+        if state.wants_another_frame(&output, std::time::Instant::now()) {
+            start_winit_ticks(&hook_handle, &hook_runtime);
+        }
+    }));
+    start_winit_ticks(&state.handle.clone(), &runtime);
 
     Ok(())
 }
 
-fn render_winit_frame(runtime: &mut WinitRuntime, state: &mut Lucompositor) {
+fn render_winit_frame(runtime: &mut WinitRuntime, state: &mut Lucompositor, paced: bool) {
     let WinitRuntime {
         backend,
         output,
         damage_tracker,
+        ..
     } = runtime;
     let Some(output_geometry) = state.space.output_geometry(output) else {
         tracing::warn!("Winit output is not mapped in the compositor space");
@@ -232,7 +267,9 @@ fn render_winit_frame(runtime: &mut WinitRuntime, state: &mut Lucompositor) {
     }
 
     crate::frames::capture::capture_pending_frames(state, backend.renderer(), output);
-    send_frame_callbacks(state, output, Some(Duration::ZERO));
+    if damage.is_some() || paced {
+        send_frame_callbacks(state, output, Some(Duration::ZERO));
+    }
     if let Err(error) = state.display_handle.flush_clients() {
         tracing::warn!(?error, "failed to flush Wayland clients");
     }

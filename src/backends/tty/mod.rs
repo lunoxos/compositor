@@ -40,7 +40,7 @@ use smithay::{
 use crate::{
     compositor::Lucompositor,
     core::settings::OutputModeSettings,
-    frames::{post_repaint, send_frame_callbacks},
+    frames::{RepaintOutcome, post_repaint, send_frame_callbacks},
 };
 
 type TtyAllocator = GbmAllocator<DrmDeviceFd>;
@@ -57,6 +57,44 @@ struct TtyOutput {
     frame_in_flight: bool,
     repaint_generation: u64,
     powered_off: bool,
+    dmabuf_feedback: Option<OutputDmabufFeedback>,
+}
+
+pub(super) struct OutputDmabufFeedback {
+    pub render: smithay::wayland::dmabuf::DmabufFeedback,
+    pub scanout: smithay::wayland::dmabuf::DmabufFeedback,
+}
+
+fn output_dmabuf_feedback(
+    drm_node: DrmNode,
+    renderer: &GlesRenderer,
+    drm_output: &mut TtyDrmOutput,
+) -> Option<OutputDmabufFeedback> {
+    use smithay::{
+        backend::renderer::ImportDma,
+        reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags,
+        wayland::dmabuf::DmabufFeedbackBuilder,
+    };
+    let render_node = drm_node
+        .node_with_type(NodeType::Render)
+        .and_then(Result::ok)
+        .unwrap_or(drm_node);
+    let render_formats = renderer.dmabuf_formats();
+    let planes = drm_output.with_compositor(|compositor| compositor.surface().planes().clone());
+    let scanout_formats: Vec<_> = planes
+        .primary
+        .iter()
+        .chain(planes.overlay.iter())
+        .flat_map(|plane| plane.formats.iter().copied())
+        .filter(|format| render_formats.contains(format))
+        .collect();
+    let builder = DmabufFeedbackBuilder::new(render_node.dev_id(), render_formats.iter().copied());
+    let render = builder.clone().build().ok()?;
+    let scanout = builder
+        .add_preference_tranche(drm_node.dev_id(), TrancheFlags::Scanout, scanout_formats, 3..=6)
+        .build()
+        .ok()?;
+    Some(OutputDmabufFeedback { render, scanout })
 }
 
 const OUTPUT_GLOBAL_GRACE: Duration = Duration::from_secs(5);
@@ -194,6 +232,7 @@ impl TtyRuntime {
             frame_in_flight: false,
             repaint_generation: 0,
             powered_off: false,
+            dmabuf_feedback: None,
         });
         Ok(())
     }
@@ -438,6 +477,8 @@ pub fn init_tty(
         .handle()
         .insert_source(redraw_requests, move |_, _, state| render_all(&redraw_runtime, state))?;
     state.redraw_ping = Some(redraw_ping);
+    let hook_runtime = runtime.clone();
+    state.redraw_hook = Some(Box::new(move |state| render_all(&hook_runtime, state)));
     render_all(&runtime, state);
 
     tracing::info!("DRM output initialized; compositor owns the active TTY");
@@ -537,7 +578,10 @@ fn render_crtc(
         }
         let fallback_color = state.settings.fallback_color();
         let TtyRuntime {
-            outputs, renderer, ..
+            outputs,
+            renderer,
+            drm_node,
+            ..
         } = &mut *runtime;
         let Some(entry) = outputs.iter_mut().find(|entry| entry.crtc == crtc) else {
             return;
@@ -567,25 +611,41 @@ fn render_crtc(
             }
             entry.frame_in_flight = false;
         }
+        if entry.dmabuf_feedback.is_none() && state.dmabuf_global.is_some() {
+            entry.dmabuf_feedback = output_dmabuf_feedback(*drm_node, renderer, &mut entry.drm_output);
+        }
         let (outcome, queued) = render_output_frame(
             state,
             renderer,
             &mut entry.drm_output,
             &entry.output,
             fallback_color,
+            entry.dmabuf_feedback.as_ref(),
         );
         entry.frame_in_flight = queued;
         crate::frames::capture::capture_pending_frames(state, renderer, &entry.output);
-        post_repaint(outcome, || {
-            send_frame_callbacks(state, &entry.output, Some(Duration::from_secs(1)));
-        });
-        entry.repaint_generation += 1;
-        let delay = if queued {
-            VBLANK_WATCHDOG
-        } else {
-            output_frame_interval(&entry.output)
+        let paced = timer_generation.is_some();
+        let delay = match outcome {
+            RepaintOutcome::Submitted => {
+                post_repaint(outcome, || {
+                    send_frame_callbacks(state, &entry.output, Some(Duration::from_secs(1)));
+                });
+                Some(VBLANK_WATCHDOG)
+            }
+            RepaintOutcome::NoDamage => {
+                if paced {
+                    post_repaint(outcome, || {
+                        send_frame_callbacks(state, &entry.output, Some(Duration::from_secs(1)));
+                    });
+                }
+                state
+                    .wants_another_frame(&entry.output, std::time::Instant::now())
+                    .then(|| output_frame_interval(&entry.output))
+            }
+            RepaintOutcome::Failed => Some(output_frame_interval(&entry.output)),
         };
-        Some((delay, entry.repaint_generation))
+        entry.repaint_generation += 1;
+        delay.map(|delay| (delay, entry.repaint_generation))
     };
     if let Some((delay, generation)) = retry {
         let handle = state.handle.clone();

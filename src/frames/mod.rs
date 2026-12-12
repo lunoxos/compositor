@@ -7,13 +7,18 @@ pub mod scene;
 pub mod animation;
 pub mod window_animations;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smithay::{
-    desktop::{layer_map_for_output, utils::send_frames_surface_tree},
+    desktop::{PopupManager, layer_map_for_output, utils::send_frames_surface_tree},
     input::pointer::CursorImageStatus,
     output::Output,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::IsAlive,
+    wayland::{
+        compositor::{SurfaceAttributes, TraversalAction, with_surface_tree_downward},
+        seat::WaylandFocus,
+    },
 };
 
 use crate::compositor::Lucompositor;
@@ -39,6 +44,74 @@ pub fn frame_clear_color(has_fullscreen: bool, fallback_color: [f32; 4]) -> [f32
         [0.0, 0.0, 0.0, 1.0]
     } else {
         fallback_color
+    }
+}
+
+pub fn surface_tree_wants_frame(surface: &WlSurface) -> bool {
+    let mut wants = false;
+    with_surface_tree_downward(
+        surface,
+        (),
+        |_, _, _| TraversalAction::DoChildren(()),
+        |_, states, _| {
+            if !wants
+                && !states
+                    .cached_state
+                    .get::<SurfaceAttributes>()
+                    .current()
+                    .frame_callbacks
+                    .is_empty()
+            {
+                wants = true;
+            }
+        },
+        |_, _, _| !wants,
+    );
+    wants
+}
+
+fn tree_and_popups_want_frame(surface: &WlSurface) -> bool {
+    surface_tree_wants_frame(surface)
+        || PopupManager::popups_for_surface(surface).any(|(popup, _)| surface_tree_wants_frame(popup.wl_surface()))
+}
+
+impl Lucompositor {
+    pub(crate) fn has_pending_frame_callbacks(&self, output: &Output) -> bool {
+        if let Some(surface) = self.session_lock.surface_for(output)
+            && surface_tree_wants_frame(surface.wl_surface())
+        {
+            return true;
+        }
+        let windows_want = self.space.elements().any(|window| {
+            self.space.outputs_for_element(window).contains(output)
+                && window
+                    .wl_surface()
+                    .is_some_and(|surface| tree_and_popups_want_frame(&surface))
+        });
+        if windows_want {
+            return true;
+        }
+        let layer_map = layer_map_for_output(output);
+        if layer_map
+            .layers()
+            .any(|layer| tree_and_popups_want_frame(layer.wl_surface()))
+        {
+            return true;
+        }
+        matches!(&self.cursor_status, CursorImageStatus::Surface(surface) if surface.alive() && surface_tree_wants_frame(surface))
+    }
+
+    pub(crate) fn wants_another_frame(&self, output: &Output, now: Instant) -> bool {
+        self.animations_running(now) || self.has_pending_frame_callbacks(output)
+    }
+
+    pub(crate) fn run_redraw_hook(&mut self) {
+        if let Some(mut hook) = self.redraw_hook.take() {
+            hook(self);
+            if self.redraw_hook.is_none() {
+                self.redraw_hook = Some(hook);
+            }
+        }
     }
 }
 

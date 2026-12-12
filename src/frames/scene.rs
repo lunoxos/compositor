@@ -127,7 +127,7 @@ fn wayland_parts(
                 location + offset,
                 scale,
                 alpha * popup_alpha(popup.wl_surface()),
-                Kind::Unspecified,
+                Kind::ScanoutCandidate,
             )
             .into_iter()
             .map(WindowPart::Surface),
@@ -139,7 +139,7 @@ fn wayland_parts(
         location,
         scale,
         alpha,
-        Kind::Unspecified,
+        Kind::ScanoutCandidate,
     );
     if crop {
         let content = Rectangle::new(

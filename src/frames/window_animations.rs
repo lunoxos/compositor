@@ -437,6 +437,29 @@ impl Lucompositor {
         }
     }
 
+    pub(crate) fn animations_running(&self, now: Instant) -> bool {
+        let animation = self.settings.animation();
+        let animations = &self.animations;
+        !animations.live.is_empty()
+            || !animations.ghosts.is_empty()
+            || !animations.departing.is_empty()
+            || !animations.pending_resize.is_empty()
+            || animations.dims.values().any(|dim| {
+                let level = dim.level(now);
+                if dim.dimmed { level < 1.0 } else { level > 0.0 }
+            })
+            || (animation.startup_effect()
+                && animations
+                    .startup
+                    .is_some_and(|start| now.saturating_duration_since(start) < crate::frames::animation::SESSION_STARTUP))
+            || (animation.menu_effects()
+                && animations
+                    .popups
+                    .values()
+                    .any(|start| now.saturating_duration_since(*start) < crate::frames::animation::SHOW_MENU))
+            || self.decoration_fades.active(now)
+    }
+
     pub(crate) fn window_look(&self, window: &Window, now: Instant) -> crate::frames::animation::Look {
         let Some(surface) = managed_surface(window) else {
             return crate::frames::animation::Look::identity();

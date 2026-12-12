@@ -35,3 +35,21 @@ fn the_panel_and_wallpaper_are_shown_on_a_normal_desktop() {
     assert_eq!(visible_layers(false, true), &[Layer::Overlay, Layer::Top]);
     assert_eq!(visible_layers(false, false), &[Layer::Bottom, Layer::Background]);
 }
+
+#[test]
+fn an_idle_desktop_asks_for_no_more_frames() {
+    use crate::compositor::{Lucompositor, test_support::virtual_output};
+    use std::time::{Duration, Instant};
+    let (_event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    let output = virtual_output("eDP-1", 1920, 1080);
+    state.attach_output(&output);
+    let now = Instant::now();
+    assert!(!state.wants_another_frame(&output, now));
+
+    state.animations.startup = Some(now);
+    assert_eq!(
+        state.wants_another_frame(&output, now),
+        state.settings.animation().startup_effect()
+    );
+    assert!(!state.wants_another_frame(&output, now + Duration::from_secs(2)));
+}

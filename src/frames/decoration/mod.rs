@@ -83,6 +83,18 @@ pub(crate) struct DecorationFades {
 }
 
 impl DecorationFades {
+    pub(crate) fn active(&self, now: Instant) -> bool {
+        self.titlebars
+            .values()
+            .any(|shown| shown.previous.as_ref().is_some_and(|fading| !fading.done(now)))
+            || self.shadows.values().any(|shown| {
+                shown
+                    .previous
+                    .as_ref()
+                    .is_some_and(|fading| now.saturating_duration_since(fading.start) < fading.duration)
+            })
+    }
+
     pub(crate) fn forget(&mut self, alive: impl Fn(&WlSurface) -> bool) {
         self.titlebars.retain(|surface, _| alive(surface));
         self.shadows.retain(|surface, _| alive(surface));

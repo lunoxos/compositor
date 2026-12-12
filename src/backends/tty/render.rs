@@ -1,8 +1,12 @@
 use smithay::{
     backend::{
         drm::compositor::FrameFlags,
-        renderer::gles::GlesRenderer,
+        renderer::{
+            element::{RenderElementStates, default_primary_scanout_output_compare, utils::select_dmabuf_feedback},
+            gles::GlesRenderer,
+        },
     },
+    desktop::utils::{surface_primary_scanout_output, update_surface_primary_scanout_output},
     output::Output,
 };
 
@@ -16,7 +20,7 @@ use crate::{
     },
 };
 
-use super::TtyDrmOutput;
+use super::{OutputDmabufFeedback, TtyDrmOutput};
 
 pub(super) type TtyRenderElement = SceneElement;
 
@@ -26,6 +30,7 @@ pub(super) fn render_output_frame(
     drm_output: &mut TtyDrmOutput,
     output: &Output,
     fallback_color: [f32; 4],
+    feedback: Option<&OutputDmabufFeedback>,
 ) -> (RepaintOutcome, bool) {
     let fullscreen_space = state.fullscreen_space_for_output(output);
     let clear_color = frame_clear_color(fullscreen_space.is_some() || state.screen_blanked, fallback_color);
@@ -65,18 +70,51 @@ pub(super) fn render_output_frame(
         }
     }
 
-    match drm_output.render_frame(renderer, &elements, clear_color, FrameFlags::DEFAULT) {
-        Ok(result) if !result.is_empty => match drm_output.queue_frame(()) {
-            Ok(()) => (RepaintOutcome::Submitted, true),
-            Err(error) => {
-                tracing::warn!(?error, output = %output.name(), "failed to queue DRM frame");
-                (RepaintOutcome::Failed, false)
-            }
-        },
-        Ok(_) => (RepaintOutcome::NoDamage, false),
+    let result = match drm_output.render_frame(renderer, &elements, clear_color, FrameFlags::DEFAULT) {
+        Ok(result) => result,
         Err(error) => {
             tracing::warn!(?error, output = %output.name(), "failed to render DRM frame");
+            return (RepaintOutcome::Failed, false);
+        }
+    };
+    update_scanout_feedback(state, output, &result.states, feedback);
+    if result.is_empty {
+        return (RepaintOutcome::NoDamage, false);
+    }
+    match drm_output.queue_frame(()) {
+        Ok(()) => (RepaintOutcome::Submitted, true),
+        Err(error) => {
+            tracing::warn!(?error, output = %output.name(), "failed to queue DRM frame");
             (RepaintOutcome::Failed, false)
+        }
+    }
+}
+
+fn update_scanout_feedback(
+    state: &Lucompositor,
+    output: &Output,
+    states: &RenderElementStates,
+    feedback: Option<&OutputDmabufFeedback>,
+) {
+    for window in state.space.elements() {
+        window.with_surfaces(|surface, data| {
+            update_surface_primary_scanout_output(surface, output, data, None, states, default_primary_scanout_output_compare);
+        });
+        if let Some(feedback) = feedback {
+            window.send_dmabuf_feedback(output, surface_primary_scanout_output, |surface, _| {
+                select_dmabuf_feedback(surface, states, &feedback.render, &feedback.scanout)
+            });
+        }
+    }
+    let layer_map = smithay::desktop::layer_map_for_output(output);
+    for layer in layer_map.layers() {
+        layer.with_surfaces(|surface, data| {
+            update_surface_primary_scanout_output(surface, output, data, None, states, default_primary_scanout_output_compare);
+        });
+        if let Some(feedback) = feedback {
+            layer.send_dmabuf_feedback(output, surface_primary_scanout_output, |surface, _| {
+                select_dmabuf_feedback(surface, states, &feedback.render, &feedback.scanout)
+            });
         }
     }
 }
