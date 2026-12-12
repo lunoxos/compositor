@@ -151,6 +151,12 @@ impl Lucompositor {
 }
 
 impl XwmHandler for Lucompositor {
+    fn ping_acked(&mut self, _xwm: XwmId, window: X11Surface, _timestamp: u32) {
+        if let Some(surface) = window.wl_surface() {
+            self.window_answered(&surface);
+        }
+    }
+
     fn xwm_state(&mut self, _xwm: XwmId) -> &mut X11Wm {
         self.xwm
             .as_mut()

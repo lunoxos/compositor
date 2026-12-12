@@ -113,11 +113,13 @@ pub struct Lucompositor {
     pub(crate) redraw_ping: Option<Ping>,
     pub(crate) redraw_hook: Option<Box<dyn FnMut(&mut Lucompositor)>>,
     pub(crate) logind: Option<crate::compositor::logind::Logind>,
+    pub(crate) xdg_dialog_state: smithay::wayland::shell::xdg::dialog::XdgDialogState,
     pub(crate) safe_mode: crate::compositor::safe_mode::SafeMode,
     pub(crate) crash_dialog: Option<crate::frames::crash_dialog::CrashDialog>,
     pub(crate) restart_requested: bool,
     pub(crate) shell_failures: u32,
     pub(crate) buttons_held: u32,
+    pub(crate) hangs: crate::core::window::responsiveness::HangTracker,
     pub(crate) logged_stack: Vec<Option<String>>,
     pub(crate) pending_window_menu: Option<(smithay::desktop::Window, smithay::utils::Point<f64, smithay::utils::Logical>)>,
     pub(crate) last_titlebar_click: Option<(std::time::Instant, smithay::utils::Point<f64, smithay::utils::Logical>, WlSurface)>,
@@ -233,6 +235,7 @@ impl Lucompositor {
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let xdg_dialog_state = smithay::wayland::shell::xdg::dialog::XdgDialogState::new::<Self>(&dh);
         let decoration_state = XdgDecorationState::new::<Self>(&dh);
         let activation_state = XdgActivationState::new::<Self>(&dh);
         let security_context_state =
@@ -368,12 +371,14 @@ impl Lucompositor {
             redraw_ping: None,
             redraw_hook: None,
             logind: None,
+            xdg_dialog_state,
             safe_mode: Default::default(),
             crash_dialog: None,
             restart_requested: false,
             shell_failures: 0,
             last_titlebar_click: None,
             buttons_held: 0,
+            hangs: Default::default(),
             logged_stack: Vec::new(),
             pending_window_menu: None,
             window_memory: Default::default(),

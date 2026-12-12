@@ -82,6 +82,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         state.start_gtk_frames();
         state.start_window_memory();
+        state.start_responsiveness_checks();
 
         if owns_session {
             state.start_logind();

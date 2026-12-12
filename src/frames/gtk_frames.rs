@@ -278,6 +278,17 @@ pub fn encode_menu(id: u32, x: i32, y: i32, maximized: bool, monitor: &str) -> V
     message
 }
 
+pub fn encode_hang(id: u32, app_name: &str) -> Vec<u8> {
+    let name: String = app_name.chars().filter(|character| *character != '\n').take(256).collect();
+    let mut message = format!("HANG {id} {}\n", name.len()).into_bytes();
+    message.extend_from_slice(name.as_bytes());
+    message
+}
+
+pub fn encode_close(id: u32) -> Vec<u8> {
+    format!("CLOSE {id}\n").into_bytes()
+}
+
 pub fn should_give_up(crashes: &mut VecDeque<Instant>, now: Instant) -> bool {
     crashes.push_back(now);
     while crashes.front().is_some_and(|first| now.duration_since(*first) > CRASH_WINDOW) {
@@ -571,13 +582,12 @@ impl Lucompositor {
                 Ok(None) => return true,
                 Ok(Some(HelperMessage::ThemeChanged)) => self.gtk_frames.forget_painted(),
                 Ok(Some(HelperMessage::Action { id, action })) => {
-                    let window = self
-                        .gtk_frames
-                        .menus
-                        .remove(&id)
-                        .and_then(|surface| self.window_for_surface(&surface));
-                    if let Some(window) = window {
-                        self.window_menu_action(&window, &action);
+                    if let Some(surface) = self.gtk_frames.menus.remove(&id) {
+                        if let Some(window) = self.window_for_surface(&surface) {
+                            self.window_menu_action(&window, &action);
+                        }
+                    } else {
+                        self.hang_dialog_answered(id, &action);
                     }
                 }
                 Ok(Some(HelperMessage::Shadow {
@@ -631,6 +641,11 @@ impl Lucompositor {
         self.gtk_frames.forget_painted();
         self.gtk_frames.menus.clear();
         self.gtk_frames.read_buffer.clear();
+        for hung in self.hangs.hung.values_mut() {
+            hung.dialog = None;
+        }
+        self.hangs.awaiting_dialog.clear();
+        self.hangs.dialog_requests.clear();
         if set_titlebar_height(crate::core::window::DECORATION_TITLEBAR_HEIGHT) {
             self.titlebar_height_changed();
         }
@@ -757,6 +772,33 @@ impl Lucompositor {
             }
             None => {}
         }
+    }
+
+    fn send_to_painter(&mut self, message: &[u8]) -> bool {
+        let written = self.gtk_frames.writer.as_mut().map(|writer| writer.write_all(message));
+        match written {
+            Some(Ok(())) => true,
+            Some(Err(error)) => {
+                tracing::warn!(%error, "cannot reach the GTK titlebar painter");
+                self.disconnect_gtk_frames();
+                false
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn request_hang_dialog(&mut self, app_name: &str) -> Option<u32> {
+        let serial = self.gtk_frames.next_serial.wrapping_add(1);
+        if !self.send_to_painter(&encode_hang(serial, app_name)) {
+            return None;
+        }
+        self.gtk_frames.next_serial = serial;
+        Some(serial)
+    }
+
+    pub(crate) fn close_hang_dialog(&mut self, id: u32) {
+        self.hangs.dialog_requests.remove(&id);
+        self.send_to_painter(&encode_close(id));
     }
 }
 

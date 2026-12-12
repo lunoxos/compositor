@@ -108,6 +108,10 @@ impl XdgShellHandler for Lucompositor {
         surface.send_repositioned(token);
     }
 
+    fn client_pong(&mut self, client: smithay::wayland::shell::xdg::ShellClient) {
+        self.shell_client_answered(&client);
+    }
+
     fn show_window_menu(
         &mut self,
         surface: ToplevelSurface,
@@ -505,5 +509,22 @@ impl Lucompositor {
         popup.with_pending_state(|state| {
             state.geometry = state.positioner.get_unconstrained_geometry(target);
         });
+    }
+}
+
+impl smithay::wayland::shell::xdg::dialog::XdgDialogHandler for Lucompositor {
+    fn dialog_hint_changed(
+        &mut self,
+        toplevel: ToplevelSurface,
+        hint: smithay::wayland::shell::xdg::dialog::ToplevelDialogHint,
+    ) {
+        tracing::debug!(?hint, "app changed its dialog kind");
+        let Some(window) = self.window_for_surface(toplevel.wl_surface()) else {
+            return;
+        };
+        if self.is_attached_dialog(&window) {
+            self.sync_attached_position(&window);
+            self.raise_with_attached(&window);
+        }
     }
 }

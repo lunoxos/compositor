@@ -1,4 +1,7 @@
-use super::{FrameRequest, GtkFrames, HelperMessage, encode_menu, encode_render, should_give_up, take_message};
+use super::{
+    FrameRequest, GtkFrames, HelperMessage, encode_close, encode_hang, encode_menu, encode_render, should_give_up,
+    take_message,
+};
 use crate::core::settings::TitlebarButton;
 use smithay::utils::{Point, Rectangle, Size};
 use std::{
@@ -173,4 +176,11 @@ fn the_painter_answers_with_the_chosen_menu_entry() {
         Ok(Some(HelperMessage::Action { id: 10, action: "none".into() }))
     );
     assert!(take_message(&mut b"ACTION 1 rm;-rf\n".to_vec()).is_err());
+}
+
+#[test]
+fn the_not_responding_dialog_is_opened_with_the_app_name_and_closed_by_id() {
+    assert_eq!(encode_hang(7, "Files"), b"HANG 7 5\nFiles".to_vec());
+    assert_eq!(encode_hang(8, "a\nb"), b"HANG 8 2\nab".to_vec());
+    assert_eq!(encode_close(7), b"CLOSE 7\n".to_vec());
 }

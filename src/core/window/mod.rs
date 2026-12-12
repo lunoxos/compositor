@@ -5,6 +5,7 @@ mod geometry;
 pub(crate) mod kind;
 mod lifecycle;
 pub(crate) mod memory;
+pub(crate) mod responsiveness;
 pub(crate) mod titlebar_actions;
 mod output;
 mod types;

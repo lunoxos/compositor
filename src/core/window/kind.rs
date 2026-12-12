@@ -119,6 +119,9 @@ pub(crate) fn x11_configure_target(
 impl Lucompositor {
     pub(crate) fn window_parent_surface(&self, window: &Window) -> Option<WlSurface> {
         if let Some(toplevel) = window.toplevel() {
+            if let Some(hung) = self.hangs.parent_of_dialog(toplevel.wl_surface()) {
+                return Some(hung);
+            }
             return toplevel.parent();
         }
         let parent_id = window.x11_surface()?.is_transient_for()?;
@@ -166,3 +169,50 @@ impl Lucompositor {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DialogKind {
+    Window,
+    Dialog,
+    Modal,
+}
+
+pub(crate) fn classify_dialog(
+    hint: smithay::wayland::shell::xdg::dialog::ToplevelDialogHint,
+    has_parent: bool,
+) -> (DialogKind, bool) {
+    use smithay::wayland::shell::xdg::dialog::ToplevelDialogHint;
+    match hint {
+        ToplevelDialogHint::Modal => (DialogKind::Modal, has_parent),
+        ToplevelDialogHint::Dialog => (DialogKind::Dialog, false),
+        _ if has_parent => (DialogKind::Dialog, true),
+        _ => (DialogKind::Window, false),
+    }
+}
+
+fn dialog_hint(window: &Window) -> smithay::wayland::shell::xdg::dialog::ToplevelDialogHint {
+    let Some(toplevel) = window.toplevel() else {
+        return Default::default();
+    };
+    smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+        states
+            .data_map
+            .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+            .and_then(|data| data.lock().ok().map(|data| data.dialog_hint))
+            .unwrap_or_default()
+    })
+}
+
+impl Lucompositor {
+    pub(crate) fn dialog_kind(&self, window: &Window) -> DialogKind {
+        classify_dialog(dialog_hint(window), self.window_parent_surface(window).is_some()).0
+    }
+
+    pub(crate) fn is_attached_dialog(&self, window: &Window) -> bool {
+        classify_dialog(dialog_hint(window), self.window_parent_surface(window).is_some()).1
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/dialog_kind.rs"]
+mod dialog_tests;

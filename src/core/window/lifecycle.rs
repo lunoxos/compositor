@@ -68,7 +68,9 @@ impl Lucompositor {
     pub(crate) fn root_parent_window(&self, window: &Window) -> Window {
         let mut current = window.clone();
         let mut visited = vec![current.clone()];
-        while let Some(parent) = self.parent_window(&current) {
+        while self.is_attached_dialog(&current)
+            && let Some(parent) = self.parent_window(&current)
+        {
             if visited.contains(&parent) {
                 break;
             }
@@ -92,8 +94,8 @@ impl Lucompositor {
                 if visited.contains(candidate) {
                     continue;
                 }
-                let is_child =
-                    self.window_parent_surface(candidate).as_ref() == Some(&parent_surface);
+                let is_child = self.window_parent_surface(candidate).as_ref() == Some(&parent_surface)
+                    && self.is_attached_dialog(candidate);
                 if is_child {
                     visited.push(candidate.clone());
                     result.push(candidate.clone());
@@ -163,7 +165,7 @@ impl Lucompositor {
             return;
         }
         let size = window.geometry().size;
-        if size.w <= 0 || size.h <= 0 {
+        if size.w <= 0 || size.h <= 0 || !self.is_attached_dialog(window) {
             return;
         }
         let Some(parent) = self.parent_window(window) else {
@@ -324,6 +326,7 @@ impl Lucompositor {
 
     pub(crate) fn map_new_window(&mut self, surface: ToplevelSurface) {
         let wl_surface = surface.wl_surface().clone();
+        self.adopt_hang_dialog(&wl_surface);
         let window = Window::new_wayland_window(surface);
         let location = match self
             .output_for_new_window()
@@ -436,6 +439,7 @@ impl Lucompositor {
         self.space.map_element(window.clone(), location, true);
         self.raise_with_attached(&window);
         self.focus_window(wl_surface);
+        self.ping_window(&window);
     }
 
     pub(crate) fn close_window(&self, wl_surface: &WlSurface) {
@@ -466,6 +470,12 @@ impl Lucompositor {
             self.space.unmap_elem(&window);
         }
         self.forget_window_animations(wl_surface);
+        if let Some(dialog) = self.hangs.hung.remove(wl_surface).and_then(|hung| hung.dialog) {
+            self.close_hang_dialog(dialog);
+        }
+        self.hangs.pings.remove(wl_surface);
+        self.hangs.dialog_parents.remove(wl_surface);
+        self.hangs.awaiting_dialog.retain(|waiting| waiting != wl_surface);
         self.pending_placement.remove(wl_surface);
         self.maximized_windows.remove(wl_surface);
         self.tiled_windows.remove(wl_surface);
@@ -552,6 +562,7 @@ impl Lucompositor {
     #[track_caller]
     pub(crate) fn focus_window_from_pointer(&mut self, window: Window, serial: Serial) {
         tracing::debug!(app = ?Self::window_app_id(&window), caller = %std::panic::Location::caller(), "focusing window from the pointer");
+        self.ping_window(&window);
         if self.is_locked() {
             return;
         }

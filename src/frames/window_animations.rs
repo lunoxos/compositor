@@ -187,7 +187,7 @@ impl Lucompositor {
     }
 
     fn is_dialog(&self, window: &Window) -> bool {
-        self.window_parent_surface(window).is_some()
+        self.dialog_kind(window) != crate::core::window::kind::DialogKind::Window
     }
 
     pub(crate) fn animate_close(&mut self, window: &Window) {
@@ -413,12 +413,16 @@ impl Lucompositor {
         let mut dimmed_now = HashSet::new();
         if dim_parents {
             for window in &windows {
+                if !self.is_attached_dialog(window) {
+                    continue;
+                }
                 let Some(parent) = self.parent_window(window).and_then(|parent| managed_surface(&parent)) else {
                     continue;
                 };
                 dimmed_now.insert(parent);
             }
         }
+        dimmed_now.extend(self.hangs.hung.keys().cloned());
         let mut surfaces: HashSet<WlSurface> = self.animations.dims.keys().cloned().collect();
         surfaces.extend(dimmed_now.iter().cloned());
         for surface in surfaces {
