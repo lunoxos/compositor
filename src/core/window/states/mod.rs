@@ -68,6 +68,7 @@ impl Lucompositor {
                 ..Default::default()
             },
         );
+        tracing::debug!(at = concat!(file!(), ":", line!()), "raising window by mapping it");
         self.space
             .map_element(window.clone(), output_geometry.loc + inset, true);
         self.sync_attached_children_positions(&window);
@@ -81,9 +82,7 @@ impl Lucompositor {
     ) -> Option<Point<i32, Logical>> {
         let restore_geometry = self.maximized_windows.remove(wl_surface);
         let window = self.window_for_surface(wl_surface)?;
-        if pointer_location.is_none() {
-            self.begin_resize_animation(&window);
-        }
+        self.begin_resize_animation(&window);
         apply_window_state(
             &window,
             WindowStateUpdate {
@@ -108,6 +107,7 @@ impl Lucompositor {
             geometry.loc
         };
 
+        tracing::debug!(at = concat!(file!(), ":", line!()), "raising window by mapping it");
         self.space.map_element(window.clone(), location, true);
         self.sync_attached_children_positions(&window);
         self.raise_with_attached(&window);
@@ -184,6 +184,7 @@ impl Lucompositor {
                 ..Default::default()
             },
         );
+        tracing::debug!(at = concat!(file!(), ":", line!()), "raising window by mapping it");
         self.space
             .map_element(window.clone(), tile_rect.loc + inset, true);
         self.sync_attached_children_positions(&window);
@@ -200,9 +201,7 @@ impl Lucompositor {
             .remove(wl_surface)
             .map(|tiled| tiled.restore_geometry);
         let window = self.window_for_surface(wl_surface)?;
-        if pointer_location.is_none() {
-            self.begin_resize_animation(&window);
-        }
+        self.begin_resize_animation(&window);
         apply_window_state(
             &window,
             WindowStateUpdate {
@@ -221,6 +220,7 @@ impl Lucompositor {
             geometry.loc
         };
 
+        tracing::debug!(at = concat!(file!(), ":", line!()), "raising window by mapping it");
         self.space.map_element(window.clone(), location, true);
         self.sync_attached_children_positions(&window);
         self.raise_with_attached(&window);
@@ -353,6 +353,7 @@ impl Lucompositor {
                 ..Default::default()
             },
         );
+        tracing::debug!(at = concat!(file!(), ":", line!()), "raising window by mapping it");
         self.space
             .map_element(minimized.window, minimized.location, true);
         self.animate_unminimize(wl_surface);
@@ -421,7 +422,11 @@ impl Lucompositor {
                 ..Default::default()
             },
         );
-        self.space
-            .map_element(window.clone(), content_rect.loc + inset, raise);
+        if raise {
+            tracing::debug!(at = concat!(file!(), ":", line!()), "raising window by mapping it");
+            self.space.map_element(window.clone(), content_rect.loc + inset, true);
+        } else {
+            self.relocate_window(window, content_rect.loc + inset);
+        }
     }
 }

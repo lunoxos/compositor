@@ -1,27 +1,18 @@
 use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
+    collections::HashMap,
     time::{Duration, Instant},
 };
 
 use smithay::{
-    backend::{
-        allocator::Fourcc,
-        renderer::{element::memory::MemoryRenderBuffer, utils::with_renderer_surface_state},
-    },
+    backend::renderer::{element::memory::MemoryRenderBuffer, utils::with_renderer_surface_state},
     output::Output,
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
-    utils::{Buffer, Logical, Physical, Point, Rectangle, Size, Transform},
+    utils::{Buffer, Logical, Physical, Point, Rectangle, Size},
 };
 
 use crate::{
     compositor::Lucompositor,
-    core::{
-        settings::TitlebarSettings,
-        window::{
-            decoration_frame, decoration_titlebar, uses_server_side_decorations,
-        },
-    },
+    core::window::{decoration_frame, decoration_titlebar, uses_server_side_decorations},
     frames::{
         animation::{BACKDROP_CHANGE, BUTTON_HOVER, BUTTON_PRESS, fade_in},
         gtk_frames::FrameRequest,
@@ -29,12 +20,6 @@ use crate::{
     },
     wayland::xdg_shell::toplevel_metadata,
 };
-
-pub mod layout;
-mod render;
-
-pub use layout::titlebar_layout;
-use layout::titlebar_text;
 
 pub use crate::frames::window_animations::DecorationPiece;
 
@@ -113,27 +98,6 @@ pub fn titlebar_fade(old: &FrameRequest, new: &FrameRequest) -> Duration {
     }
 }
 
-pub(crate) struct CachedTitlebar {
-    signature: TitlebarSignature,
-    pixels: Size<i32, Buffer>,
-    buffer: MemoryRenderBuffer,
-}
-
-#[derive(PartialEq)]
-struct TitlebarSignature {
-    title: String,
-    active: bool,
-    width: i32,
-    height: i32,
-    settings: Rc<TitlebarSettings>,
-}
-
-pub(crate) type TitlebarCacheKey = (WlSurface, u64);
-
-pub(crate) fn titlebar_cache_key(surface: &WlSurface, scale: f64) -> TitlebarCacheKey {
-    (surface.clone(), scale.to_bits())
-}
-
 pub fn decoration_pieces(
     state: &mut Lucompositor,
     output: &Output,
@@ -143,13 +107,14 @@ pub fn decoration_pieces(
         return Vec::new();
     };
     let scale = output.current_scale().fractional_scale();
-    let settings = state.settings.titlebar();
     let shadows_enabled = !state.settings.disable_window_shadows();
     let transitions = state.settings.animation().widget_transitions();
-    let active_surface = state
-        .seat
-        .get_keyboard()
-        .and_then(|keyboard| keyboard.current_focus());
+    let active_surface = state.gtk_frames.menu_window().or_else(|| {
+        state
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus())
+    });
 
     let windows: Vec<(WlSurface, Rectangle<i32, Logical>, String)> = state
         .space
@@ -172,16 +137,13 @@ pub fn decoration_pieces(
             if !has_buffer {
                 return None;
             }
-            let (title, app_id) = toplevel_metadata(&surface).unwrap_or_default();
-            let text = titlebar_text(&settings, Some(title.as_str()), Some(app_id.as_str()));
-            Some((surface, content, text))
+            let (title, _) = toplevel_metadata(&surface).unwrap_or_default();
+            Some((surface, content, title))
         })
         .collect();
 
     let mut groups = Vec::new();
-    let mut live = HashSet::new();
     for (surface, content, text) in windows {
-        live.insert(surface.clone());
         let frame = decoration_frame(content);
         let reach = crate::frames::gtk_shadow::MAX_SHADOW_REACH;
         let with_shadow = Rectangle::new(
@@ -192,20 +154,12 @@ pub fn decoration_pieces(
             continue;
         }
         let active = active_surface.as_ref() == Some(&surface);
-        let layout = titlebar_layout(decoration_titlebar(content), &settings);
-        let signature = TitlebarSignature {
-            title: text.clone(),
-            active,
-            width: layout.titlebar.size.w,
-            height: layout.titlebar.size.h,
-            settings: settings.clone(),
-        };
-        let key = titlebar_cache_key(&surface, scale);
+        let titlebar = decoration_titlebar(content);
         let gtk_scale = (scale.ceil() as i32).clamp(1, 4);
         let maximized = state.maximized_windows.contains_key(&surface);
         let tiled = state.tiled_windows.contains_key(&surface);
         let gtk_request = FrameRequest {
-            width: layout.titlebar.size.w,
+            width: titlebar.size.w,
             scale: gtk_scale,
             active,
             maximized,
@@ -223,34 +177,6 @@ pub fn decoration_pieces(
             title: text.clone(),
         };
         let gtk_image = state.gtk_frame_image(&surface, gtk_request);
-
-        let stale = gtk_image.is_none() && state
-            .decorations
-            .get(&key)
-            .is_none_or(|cached| cached.signature != signature);
-        if stale {
-            let Some(rasterized) = render::rasterize(&layout, &settings, &text, active, scale)
-            else {
-                continue;
-            };
-            let pixels = Size::from((rasterized.width, rasterized.height));
-            let buffer = MemoryRenderBuffer::from_slice(
-                &rasterized.data,
-                Fourcc::Argb8888,
-                pixels,
-                1,
-                Transform::Normal,
-                None,
-            );
-            state.decorations.insert(
-                key.clone(),
-                CachedTitlebar {
-                    signature,
-                    pixels,
-                    buffer,
-                },
-            );
-        }
 
         let titlebar_piece = match gtk_image {
             Some((buffer, pixels, request)) => {
@@ -283,28 +209,20 @@ pub fn decoration_pieces(
                 pieces.push(DecorationPiece {
                     buffer,
                     pixels,
-                    rect: layout.titlebar,
+                    rect: titlebar,
                     alpha,
                 });
                 if let Some(fading) = previous {
                     pieces.push(DecorationPiece {
                         buffer: fading.buffer.clone(),
                         pixels: fading.pixels,
-                        rect: layout.titlebar,
+                        rect: titlebar,
                         alpha: 1.0,
                     });
                 }
                 pieces
             }
-            None => match state.decorations.get(&key) {
-                Some(cached) => vec![DecorationPiece {
-                    buffer: cached.buffer.clone(),
-                    pixels: cached.pixels,
-                    rect: layout.titlebar,
-                    alpha: 1.0,
-                }],
-                None => continue,
-            },
+            None => continue,
         };
         let mut pieces = titlebar_piece;
 
@@ -378,14 +296,6 @@ pub fn decoration_pieces(
         groups.push((surface, pieces));
     }
 
-    let scales: HashSet<u64> = state
-        .space
-        .outputs()
-        .map(|output| output.current_scale().fractional_scale().to_bits())
-        .collect();
-    state
-        .decorations
-        .retain(|(surface, scale), _| live.contains(surface) && scales.contains(scale));
     state
         .gtk_frames
         .forget_dead_surfaces(|surface| surface.is_alive());

@@ -83,9 +83,6 @@ sleep 2
 echo "== 1/4 every setting through good, bad and absurd values"
 sweep disable-server-side-decorations true false
 sweep disable-window-shadows true false
-sweep titlebar-title-position "'left'" "'right'" "'hidden'" "'center'" "'bogus'"
-sweep titlebar-title-source "'app-name'" "'both'" "'title'" "'bogus'"
-sweep titlebar-font "'Sans Bold 16'" "'Monospace 6'" "''" "'NoSuchFont 999'"
 sweep fallback-color "'#3355aa'" "'#zzzzzz'" "'red'" "''" "'#12345678'" "'#'"
 sweep enable-fractional-scaling false true
 sweep fractional-scaling-mode "'scale-up'" "'scale-down'" "'bogus'"
@@ -122,11 +119,10 @@ sweep_binding volume-up "['<Super>Up']" "[]"
 sweep_binding custom-list "['../escape']" "['has space']" "['ok-id']" "[]"
 
 echo "== 3/4 hammering live toggles ($hammer_rounds rounds, no pause)"
-positions=("'left'" "'center'" "'right'" "'hidden'")
 scales=(1.0 1.5 2.0 1.25)
 for round in $(seq 1 "$hammer_rounds"); do
     apply "$schema" disable-server-side-decorations "$([ $((round % 2)) -eq 0 ] && echo true || echo false)"
-    apply "$schema" titlebar-title-position "${positions[$((round % 4))]}"
+    apply "$schema" disable-window-shadows "$([ $((round % 3)) -eq 0 ] && echo true || echo false)"
     apply "$schema" workspace-count "$((round % 9 + 1))"
     apply "$schema" output-scale "${scales[$((round % 4))]}"
     check_alive "hammer round $round"
@@ -140,8 +136,8 @@ check_alive "reset after hammering"
 echo "== 4/4 random chaos for ${chaos_seconds}s"
 chaos=(
     "disable-server-side-decorations|true" "disable-server-side-decorations|false"
-    "titlebar-title-position|'left'" "titlebar-title-position|'hidden'" "titlebar-title-position|'bogus'"
-    "titlebar-title-source|'both'" "titlebar-font|'Serif 20'" "titlebar-font|''"
+    "disable-window-shadows|true" "disable-window-shadows|false" "window-animation-speed|'slower'"
+    "window-animation-speed|'faster'" "animations|false" "animations|true"
     "fallback-color|'#ff0000'" "fallback-color|'#garbage'"
     "output-scale|1.5" "output-scale|1.0" "output-scale|3.0" "enable-fractional-scaling|false"
     "enable-fractional-scaling|true" "workspace-count|1" "workspace-count|9" "workspaces-enabled|false"

@@ -9,7 +9,7 @@ use smithay::{
             AxisFrame, ButtonEvent, CursorIcon, Focus, GrabStartData, MotionEvent,
         },
     },
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size},
 };
 
@@ -187,6 +187,10 @@ impl Lucompositor {
                 let Some(pointer) = self.seat.get_pointer() else {
                     return;
                 };
+                self.buttons_held = match event.state() {
+                    ButtonState::Pressed => self.buttons_held.saturating_add(1),
+                    ButtonState::Released => self.buttons_held.saturating_sub(1),
+                };
                 if self.is_locked() {
                     pointer.button(
                         self,
@@ -285,17 +289,42 @@ impl Lucompositor {
                     let Some(surface) = managed_surface(&window) else {
                         return;
                     };
-                    let initial_location =
-                        self.space.element_location(&window).unwrap_or_default();
                     self.focus_window_from_pointer(window.clone(), serial);
-                    let start_data = GrabStartData {
-                        focus: Some((surface, location)),
-                        button,
-                        location,
-                    };
-                    let grab = MoveSurfaceGrab::new(start_data, window, initial_location);
-                    pointer.set_grab(self, grab, serial, Focus::Clear);
-                    self.show_grab_cursor(CursorIcon::Grabbing);
+                    const BTN_RIGHT: u32 = 0x111;
+                    const BTN_MIDDLE: u32 = 0x112;
+                    match button {
+                        BTN_LEFT => {
+                            let now = std::time::Instant::now();
+                            let double = self.last_titlebar_click.as_ref().is_some_and(|(time, point, clicked)| {
+                                *clicked == surface
+                                    && crate::core::window::titlebar_actions::is_double_click(
+                                        (*time, *point),
+                                        now,
+                                        location,
+                                        self.settings.double_click_time(),
+                                    )
+                            });
+                            if double {
+                                self.last_titlebar_click = None;
+                                self.run_titlebar_action(&window, "action-double-click-titlebar", location);
+                            } else {
+                                self.last_titlebar_click = Some((now, location, surface.clone()));
+                                let initial_location =
+                                    self.space.element_location(&window).unwrap_or_default();
+                                let start_data = GrabStartData {
+                                    focus: Some((surface, location)),
+                                    button,
+                                    location,
+                                };
+                                let grab = MoveSurfaceGrab::new(start_data, window, initial_location);
+                                pointer.set_grab(self, grab, serial, Focus::Clear);
+                                self.show_grab_cursor(CursorIcon::Grabbing);
+                            }
+                        }
+                        BTN_MIDDLE => self.run_titlebar_action(&window, "action-middle-click-titlebar", location),
+                        BTN_RIGHT => self.run_titlebar_action(&window, "action-right-click-titlebar", location),
+                        _ => {}
+                    }
                 } else if ButtonState::Pressed == button_state
                     && !pointer.is_grabbed()
                     && !over_panel
@@ -311,6 +340,7 @@ impl Lucompositor {
                     }
                 };
 
+                let had_popup_grab = self.popup_grab.as_ref().is_some_and(|grab| !grab.has_ended());
                 pointer.button(
                     self,
                     &ButtonEvent {
@@ -321,6 +351,27 @@ impl Lucompositor {
                     },
                 );
                 pointer.frame(self);
+                const BTN_RIGHT: u32 = 0x111;
+                if button == BTN_RIGHT
+                    && button_state == ButtonState::Pressed
+                    && had_popup_grab
+                    && self.popup_grab.as_ref().is_none_or(|grab| grab.has_ended())
+                {
+                    let location = pointer.current_location();
+                    if let Some(window) = self.titlebar_window_at(location) {
+                        self.run_titlebar_action(&window, "action-right-click-titlebar", location);
+                    }
+                }
+                if tracing::enabled!(tracing::Level::DEBUG) {
+                    let stack: Vec<_> = self.space.elements().rev().map(Self::window_app_id).collect();
+                    let focus = self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus());
+                    tracing::debug!(button, state = ?button_state, top_to_bottom = ?stack, focus = ?focus.map(|surface| surface.id()), "windows after a click");
+                }
+                if self.buttons_held == 0
+                    && let Some((window, at)) = self.pending_window_menu.take()
+                {
+                    self.show_window_menu(&window, at);
+                }
             }
             InputEvent::PointerAxis { event, .. } => {
                 let source = event.source();
@@ -430,6 +481,18 @@ impl Lucompositor {
                 }
             }
             Action::LockScreen => self.lock_session(),
+            Action::WindowMenu => {
+                if let Some(surface) = focused
+                    && let Some(window) = self.window_for_surface(&surface)
+                    && let Some(frame) = self.visual_frame(&window)
+                {
+                    let at = smithay::utils::Point::from((
+                        f64::from(frame.loc.x),
+                        f64::from(frame.loc.y + crate::core::window::titlebar_height()),
+                    ));
+                    self.show_window_menu(&window, at);
+                }
+            }
             Action::PowerButton => {
                 let action = crate::compositor::logind::power_button_action(self.settings.power_button_action().as_deref());
                 self.power_action(action);

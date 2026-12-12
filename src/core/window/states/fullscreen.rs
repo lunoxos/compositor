@@ -93,6 +93,7 @@ impl Lucompositor {
                 },
             );
         }
+        tracing::debug!(at = concat!(file!(), ":", line!()), "raising window by mapping it");
         self.space.map_element(window.clone(), output_geometry.loc, true);
         self.fullscreen_windows.insert(
             wl_surface.clone(),
@@ -124,6 +125,7 @@ impl Lucompositor {
             },
         );
         if let Some(fullscreen) = fullscreen {
+            tracing::debug!(at = concat!(file!(), ":", line!()), "raising window by mapping it");
             self.space
                 .map_element(window.clone(), fullscreen.restore_geometry.loc, true);
             self.sync_attached_children_positions(&window);

@@ -45,6 +45,7 @@ impl XdgActivationHandler for Lucompositor {
         token_data: XdgActivationTokenData,
         surface: WlSurface,
     ) {
+        tracing::debug!("app asked: activation");
         if token_data.timestamp.elapsed() >= ACTIVATION_TOKEN_LIFETIME {
             return;
         }

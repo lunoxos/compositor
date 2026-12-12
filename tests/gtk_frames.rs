@@ -1,4 +1,4 @@
-use super::{FrameRequest, GtkFrames, HelperMessage, encode_render, should_give_up, take_message};
+use super::{FrameRequest, GtkFrames, HelperMessage, encode_menu, encode_render, should_give_up, take_message};
 use crate::core::settings::TitlebarButton;
 use smithay::utils::{Point, Rectangle, Size};
 use std::{
@@ -153,4 +153,24 @@ fn a_held_down_titlebar_button_is_painted_pressed() {
         ..request()
     };
     assert!(encode_render(2, &held).starts_with(b"RENDER 2 804 2 1 none maximize "));
+}
+
+#[test]
+fn a_window_menu_request_says_where_to_open_on_which_screen_and_whether_maximized() {
+    assert_eq!(encode_menu(9, 640, 47, true, "QEMU Monitor"), b"MENU 9 640 47 2 12\nQEMU Monitor".to_vec());
+    assert_eq!(encode_menu(1, -20, 70000, false, "a\nb"), b"MENU 1 0 65535 0 2\nab".to_vec());
+}
+
+#[test]
+fn the_painter_answers_with_the_chosen_menu_entry() {
+    let mut buffer = b"ACTION 9 toggle-maximize\nACTION 10 none\n".to_vec();
+    assert_eq!(
+        take_message(&mut buffer),
+        Ok(Some(HelperMessage::Action { id: 9, action: "toggle-maximize".into() }))
+    );
+    assert_eq!(
+        take_message(&mut buffer),
+        Ok(Some(HelperMessage::Action { id: 10, action: "none".into() }))
+    );
+    assert!(take_message(&mut b"ACTION 1 rm;-rf\n".to_vec()).is_err());
 }

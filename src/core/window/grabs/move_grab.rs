@@ -215,6 +215,7 @@ impl PointerGrab<Lucompositor> for MoveSurfaceGrab {
             self.pending_snap = None;
             raw_location.to_i32_round()
         };
+        tracing::debug!(at = concat!(file!(), ":", line!()), "raising window by mapping it");
         data.space
             .map_element(self.window.clone(), new_location, true);
         if data.settings.attach_modal_dialogs() {

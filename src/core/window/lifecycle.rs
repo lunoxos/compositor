@@ -23,7 +23,6 @@ use crate::{
             kind::managed_surface,
         },
     },
-    frames::decoration::titlebar_layout,
 };
 
 impl Lucompositor {
@@ -106,7 +105,26 @@ impl Lucompositor {
         result
     }
 
+    #[track_caller]
+    pub(crate) fn relocate_window(&mut self, window: &Window, location: Point<i32, Logical>) {
+        tracing::debug!(app = ?Self::window_app_id(window), caller = %std::panic::Location::caller(), "moving window without raising it");
+        self.space.relocate_element(window, location);
+    }
+
+    pub(crate) fn log_stack_changes(&mut self) {
+        if !tracing::enabled!(tracing::Level::DEBUG) {
+            return;
+        }
+        let stack: Vec<Option<String>> = self.space.elements().rev().map(Self::window_app_id).collect();
+        if self.logged_stack != stack {
+            tracing::debug!(top_to_bottom = ?stack, "window stack changed");
+            self.logged_stack = stack;
+        }
+    }
+
+    #[track_caller]
     pub(crate) fn raise_with_attached(&mut self, window: &Window) {
+        tracing::debug!(app = ?Self::window_app_id(window), caller = %std::panic::Location::caller(), "raising window");
         let stack = if self.settings.attach_modal_dialogs() {
             let root = self.root_parent_window(window);
             let mut stack = vec![root.clone()];
@@ -135,7 +153,7 @@ impl Lucompositor {
         }
         for child in self.attached_descendants(parent) {
             if let Some(loc) = self.space.element_location(&child) {
-                self.space.map_element(child, loc + delta, false);
+                self.relocate_window(&child, loc + delta);
             }
         }
     }
@@ -163,7 +181,7 @@ impl Lucompositor {
         let target = placement::center_on(parent_geometry, window_frame_size(window, size), area)
             + window_inset(window);
         if self.space.element_location(window) != Some(target) {
-            self.space.map_element(window.clone(), target, false);
+            self.relocate_window(window, target);
         }
     }
 
@@ -242,33 +260,28 @@ impl Lucompositor {
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(Window, TitlebarButton)> {
-        let settings = self.settings.titlebar();
-        self.space.elements().rev().find_map(|window| {
-            let surface = managed_surface(window)?;
-            if self.fullscreen_windows.contains_key(&surface)
-                || !uses_server_side_decorations(window)
-            {
-                return None;
+        for window in self.space.elements().rev() {
+            let Some(surface) = managed_surface(window) else {
+                continue;
+            };
+            if self.fullscreen_windows.contains_key(&surface) || !uses_server_side_decorations(window) {
+                continue;
             }
-            let content = self.space.element_geometry(window)?;
+            let Some(content) = self.space.element_geometry(window) else {
+                continue;
+            };
             let titlebar = decoration_titlebar(content);
-            if let Some(buttons) = self.gtk_frames.buttons_for(&surface) {
-                return buttons
-                    .iter()
-                    .find(|(_, rect)| {
-                        Rectangle::new(rect.loc + titlebar.loc, rect.size)
-                            .to_f64()
-                            .contains(pos)
-                    })
-                    .map(|(button, _)| (window.clone(), *button));
+            if !titlebar.to_f64().contains(pos) {
+                continue;
             }
-            let layout = titlebar_layout(titlebar, &settings);
-            layout
-                .buttons
-                .iter()
-                .find(|(_, rect)| rect.to_f64().contains(pos))
-                .map(|(button, _)| (window.clone(), *button))
-        })
+            return self.gtk_frames.buttons_for(&surface).and_then(|buttons| {
+                buttons
+                    .iter()
+                    .find(|(_, rect)| Rectangle::new(rect.loc + titlebar.loc, rect.size).to_f64().contains(pos))
+                    .map(|(button, _)| (window.clone(), *button))
+            });
+        }
+        None
     }
 
     pub(crate) fn activate_titlebar_button(&mut self, window: &Window, button: TitlebarButton) {
@@ -401,7 +414,9 @@ impl Lucompositor {
         Some(placement::place(policy, frame_size, area, pointer, cascade_index) + window_inset(window))
     }
 
+    #[track_caller]
     pub(crate) fn activate_window(&mut self, wl_surface: &WlSurface) {
+        tracing::debug!(caller = %std::panic::Location::caller(), "activating window");
         let target_workspace = self.window_workspace(wl_surface);
         if target_workspace != self.active_workspace {
             self.switch_workspace(target_workspace);
@@ -496,7 +511,9 @@ impl Lucompositor {
         }
     }
 
+    #[track_caller]
     pub(crate) fn focus_window(&mut self, wl_surface: &WlSurface) {
+        tracing::debug!(app = ?crate::wayland::xdg_shell::toplevel_metadata(wl_surface).map(|(_, app)| app), caller = %std::panic::Location::caller(), "focusing window");
         if self.is_locked() {
             return;
         }
@@ -532,7 +549,9 @@ impl Lucompositor {
         keyboard.set_focus(self, Some(target_surface), serial);
     }
 
+    #[track_caller]
     pub(crate) fn focus_window_from_pointer(&mut self, window: Window, serial: Serial) {
+        tracing::debug!(app = ?Self::window_app_id(&window), caller = %std::panic::Location::caller(), "focusing window from the pointer");
         if self.is_locked() {
             return;
         }

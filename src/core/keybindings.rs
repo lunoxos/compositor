@@ -98,10 +98,11 @@ pub(crate) enum Action {
     PowerButton,
     Suspend,
     Hibernate,
+    WindowMenu,
 }
 
 impl Action {
-    pub(crate) const ALL: [Action; 44] = [
+    pub(crate) const ALL: [Action; 45] = [
         Action::Terminal,
         Action::Quit,
         Action::CloseWindow,
@@ -146,6 +147,7 @@ impl Action {
         Action::PowerButton,
         Action::Suspend,
         Action::Hibernate,
+        Action::WindowMenu,
     ];
 
     pub(crate) fn key(self) -> &'static str {
@@ -178,6 +180,7 @@ impl Action {
             Action::PowerButton => "power-button",
             Action::Suspend => "suspend",
             Action::Hibernate => "hibernate",
+            Action::WindowMenu => "window-menu",
         }
     }
 

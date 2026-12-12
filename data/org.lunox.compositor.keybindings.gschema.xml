@@ -169,6 +169,10 @@
       <default>['XF86Suspend', 'XF86Sleep']</default>
       <summary>Suspend the computer</summary>
     </key>
+    <key name="window-menu" type="as">
+      <default>['&lt;Alt&gt;space']</default>
+      <summary>Open the window menu of the focused window</summary>
+    </key>
     <key name="hibernate" type="as">
       <default>['XF86Hibernate']</default>
       <summary>Hibernate the computer</summary>

@@ -1,8 +1,8 @@
 use super::{
     CUSTOM_KEYBINDING_PATH, CUSTOM_KEYBINDING_SCHEMA_ID, CompositorSettings,
     FractionalScalingMode, GLIB_TEST_LOCK, KEYBINDINGS_SCHEMA_ID, OutputModeSettings,
-    PointerAccelProfile, SCHEMA_ID, TitlePosition, TitleSource, find_compiled_schema, find_schema,
-    is_valid_custom_id, parse_hex_color, resolve_effective_scale, resolve_titlebar_font,
+    PointerAccelProfile, SCHEMA_ID, find_compiled_schema, find_schema,
+    is_valid_custom_id, parse_hex_color, resolve_effective_scale,
     validate_output_scale,
 };
 use crate::core::keybindings::{Action, Binding};
@@ -11,7 +11,6 @@ use gio::{
     prelude::{SettingsExt, SettingsExtManual},
 };
 use smithay::input::keyboard::Keysym;
-use std::rc::Rc;
 
 struct TestSettings {
     inner: CompositorSettings,
@@ -398,48 +397,6 @@ fn settings_are_not_reloaded_when_nothing_changed() {
     settings.settings.set_uint("drag-threshold", 10).unwrap();
     assert!(settings.poll());
     assert!(!settings.poll());
-}
-
-#[test]
-fn unrelated_setting_changes_do_not_force_titlebars_to_be_redrawn() {
-    let (mut settings, _) = memory_settings();
-    let before = settings.titlebar();
-    settings.settings.set_uint("workspace-count", 4).unwrap();
-    settings.poll();
-    assert!(Rc::ptr_eq(&before, &settings.titlebar()));
-}
-
-#[test]
-fn titlebar_title_position_source_and_font_apply_after_a_change() {
-    let (mut settings, _) = memory_settings();
-    let defaults = settings.titlebar();
-    assert_eq!(defaults.title_position, TitlePosition::Center);
-    assert_eq!(defaults.title_source, TitleSource::Title);
-
-    settings
-        .settings
-        .set_string("titlebar-title-position", "left")
-        .unwrap();
-    settings
-        .settings
-        .set_string("titlebar-title-source", "both")
-        .unwrap();
-    settings.settings.set_string("titlebar-font", "Cantarell Bold 11").unwrap();
-    settings.poll();
-
-    let updated = settings.titlebar();
-    assert!(!Rc::ptr_eq(&defaults, &updated));
-    assert_eq!(updated.title_position, TitlePosition::Left);
-    assert_eq!(updated.title_source, TitleSource::Both);
-    assert_eq!(updated.font, "Cantarell Bold 11");
-}
-
-#[test]
-fn titlebar_font_falls_back_to_the_gnome_font_then_to_sans() {
-    assert_eq!(resolve_titlebar_font("Inter 12", Some("Cantarell 11")), "Inter 12");
-    assert_eq!(resolve_titlebar_font("", Some("Cantarell 11")), "Cantarell 11");
-    assert_eq!(resolve_titlebar_font("   ", Some("  ")), "Sans 10");
-    assert_eq!(resolve_titlebar_font("", None), "Sans 10");
 }
 
 #[test]

@@ -310,6 +310,26 @@
     }
 
     #[test]
+    fn moving_a_window_for_housekeeping_does_not_pull_it_in_front_of_others() {
+        use crate::compositor::{ClientState, test_support::{TestClient, server_surface}};
+        let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+        state.attach_output(&virtual_output("eDP-1", 1920, 1080));
+        let mut client = TestClient::connect(&mut event_loop, &mut state, ClientState::default());
+        let mut windows = Vec::new();
+        for _ in 0..3 {
+            let toplevel = client.create_toplevel(&mut event_loop, &mut state, None);
+            client.attach_buffer(&mut event_loop, &mut state, &toplevel, 320, 240);
+            windows.push(state.window_for_surface(&server_surface(&state, &toplevel)).unwrap());
+        }
+        let order_before: Vec<_> = state.space.elements().cloned().collect();
+        let bottom = order_before[0].clone();
+        state.relocate_window(&bottom, Point::from((500, 400)));
+        let order_after: Vec<_> = state.space.elements().cloned().collect();
+        assert_eq!(order_after, order_before);
+        assert_eq!(state.space.element_location(&bottom), Some(Point::from((500, 400))));
+    }
+
+    #[test]
     fn changing_display_scale_with_windows_open_does_not_freeze_the_compositor() {
         use crate::compositor::{ClientState, test_support::TestClient};
         let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();

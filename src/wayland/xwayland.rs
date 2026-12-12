@@ -250,7 +250,7 @@ impl XwmHandler for Lucompositor {
         if let Some(element) = element
             && self.space.element_location(&element) != Some(geometry.loc)
         {
-            self.space.map_element(element, geometry.loc, false);
+            self.relocate_window(&element, geometry.loc);
         }
     }
 

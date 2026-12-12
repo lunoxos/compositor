@@ -47,6 +47,7 @@ impl XdgShellHandler for Lucompositor {
     }
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
+        tracing::debug!("app asked: maximize_request");
         if self.window_for_surface(surface.wl_surface()).is_none() {
             surface.send_configure();
             return;
@@ -55,6 +56,7 @@ impl XdgShellHandler for Lucompositor {
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        tracing::debug!("app asked: unmaximize_request");
         if self.window_for_surface(surface.wl_surface()).is_none() {
             surface.send_configure();
             return;
@@ -67,10 +69,12 @@ impl XdgShellHandler for Lucompositor {
         surface: ToplevelSurface,
         requested_output: Option<WlOutput>,
     ) {
+        tracing::debug!("app asked: fullscreen_request");
         self.fullscreen_window(surface.wl_surface(), requested_output);
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        tracing::debug!("app asked: unfullscreen_request");
         if self.window_for_surface(surface.wl_surface()).is_none() {
             surface.send_configure();
             return;
@@ -79,6 +83,7 @@ impl XdgShellHandler for Lucompositor {
     }
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
+        tracing::debug!("app asked: minimize_request");
         self.minimize_window(surface.wl_surface());
     }
 
@@ -103,7 +108,26 @@ impl XdgShellHandler for Lucompositor {
         surface.send_repositioned(token);
     }
 
+    fn show_window_menu(
+        &mut self,
+        surface: ToplevelSurface,
+        _seat: wl_seat::WlSeat,
+        _serial: Serial,
+        location: smithay::utils::Point<i32, smithay::utils::Logical>,
+    ) {
+        tracing::debug!("app asked: show_window_menu");
+        let Some(window) = self.window_for_surface(surface.wl_surface()) else {
+            return;
+        };
+        let Some(origin) = self.space.element_location(&window) else {
+            return;
+        };
+        let at = (origin + location).to_f64();
+        self.show_window_menu(&window, at);
+    }
+
     fn move_request(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        tracing::debug!("app asked: move_request");
         let Some(seat) = Seat::from_resource(&seat) else {
             return;
         };
@@ -122,6 +146,7 @@ impl XdgShellHandler for Lucompositor {
         serial: Serial,
         edges: xdg_toplevel::ResizeEdge,
     ) {
+        tracing::debug!("app asked: resize_request");
         let Some(seat) = Seat::from_resource(&seat) else {
             return;
         };
@@ -138,6 +163,7 @@ impl XdgShellHandler for Lucompositor {
     }
 
     fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        tracing::debug!("app asked: grab");
         if self.is_locked() {
             surface.send_popup_done();
             return;
@@ -149,6 +175,10 @@ impl XdgShellHandler for Lucompositor {
 
         let popup_surface = surface.wl_surface().clone();
         let popup_client = popup_surface.client();
+        let from_painter = popup_client
+            .as_ref()
+            .and_then(|client| client.get_credentials(&self.display_handle).ok())
+            .is_some_and(|credentials| self.gtk_frames.is_painter(credentials.pid));
         let popup = PopupKind::Xdg(surface);
         let root = match find_popup_root_surface(&popup) {
             Ok(root) => root,
@@ -182,7 +212,7 @@ impl XdgShellHandler for Lucompositor {
                     .and_then(|data| data.focus)
                     .and_then(|(focus, _): (WlSurface, Point<f64, Logical>)| focus.client())
                     .is_some_and(|holder| Some(&holder) != popup_client.as_ref());
-            if foreign_grab {
+            if foreign_grab && !from_painter {
                 let _ = grab.ungrab(PopupUngrabStrategy::All);
                 tracing::warn!("rejecting popup grab while pointer is grabbed by another client");
                 return;
@@ -197,7 +227,7 @@ impl XdgShellHandler for Lucompositor {
                     .current_focus()
                     .and_then(|focus: WlSurface| focus.client())
                     .is_some_and(|holder| Some(&holder) != popup_client.as_ref());
-            if foreign_grab {
+            if foreign_grab && !from_painter {
                 let _ = grab.ungrab(PopupUngrabStrategy::All);
                 tracing::warn!("rejecting popup grab while keyboard is grabbed by another client");
                 return;

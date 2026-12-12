@@ -100,6 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.sync_x11_window_positions();
         state.restore_clipboard_if_orphaned();
         state.run_redraw_hook();
+        state.log_stack_changes();
     })?;
 
     if !safe_mode.is_on() {

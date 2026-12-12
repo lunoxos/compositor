@@ -176,17 +176,6 @@ fn compositor_draws_no_titlebar_on_a_window_once_server_side_decorations_are_dis
 }
 
 #[test]
-fn titlebars_are_cached_separately_for_each_monitor_scale() {
-    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
-    let mut client = connect(&mut event_loop, &mut state);
-    let toplevel = client.create_toplevel(&mut event_loop, &mut state, None);
-    let surface = server_toplevel(&state, &toplevel).wl_surface().clone();
-    let key = crate::frames::decoration::titlebar_cache_key;
-    assert_eq!(key(&surface, 1.0), key(&surface, 1.0));
-    assert_ne!(key(&surface, 1.0), key(&surface, 1.25));
-}
-
-#[test]
 fn a_new_window_is_not_given_keyboard_focus_before_it_has_drawn_anything() {
     let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
     state.attach_output(&crate::compositor::test_support::virtual_output("eDP-1", 1920, 1080));

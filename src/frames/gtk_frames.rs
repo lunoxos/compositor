@@ -33,6 +33,7 @@ use crate::{
 };
 
 pub const MAX_HEADER_BYTES: usize = 512;
+pub const MENU_POINTER_GAP: i32 = 2;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 pub const CRASH_WINDOW: Duration = Duration::from_secs(60);
 pub const MAX_CRASHES: usize = 3;
@@ -70,6 +71,10 @@ pub enum HelperMessage {
         shape: ShadowShape,
         pixels: Vec<u8>,
     },
+    Action {
+        id: u32,
+        action: String,
+    },
     ThemeChanged,
 }
 
@@ -106,6 +111,8 @@ pub(crate) struct GtkFrames {
     shadow_requested: HashMap<u32, ShadowRequest>,
     window_shadows: HashMap<u32, WindowShadow>,
     shadow_generation: u64,
+    menus: HashMap<u32, WlSurface>,
+    painter_pid: Option<u32>,
     socket_path: Option<PathBuf>,
     crashes: VecDeque<Instant>,
     gave_up: bool,
@@ -171,6 +178,15 @@ pub fn take_message(buffer: &mut Vec<u8>) -> Result<Option<HelperMessage>, Strin
         .to_string();
     let mut tokens = header.split(' ');
     match tokens.next() {
+        Some("ACTION") => {
+            let id = parse_number(tokens.next(), "menu id")?;
+            let action = tokens.next().unwrap_or("none").to_string();
+            if !action.chars().all(|character| character.is_ascii_alphanumeric() || character == '-') {
+                return Err(format!("bad menu action: {header}"));
+            }
+            buffer.drain(..=newline);
+            Ok(Some(HelperMessage::Action { id, action }))
+        }
         Some("THEME") => {
             buffer.drain(..=newline);
             Ok(Some(HelperMessage::ThemeChanged))
@@ -248,6 +264,20 @@ pub fn take_message(buffer: &mut Vec<u8>) -> Result<Option<HelperMessage>, Strin
     }
 }
 
+pub fn encode_menu(id: u32, x: i32, y: i32, maximized: bool, monitor: &str) -> Vec<u8> {
+    let monitor: String = monitor.chars().filter(|character| *character != '\n').take(256).collect();
+    let flags = if maximized { FLAG_MAXIMIZED } else { 0 };
+    let mut message = format!(
+        "MENU {id} {} {} {flags} {}\n",
+        x.clamp(0, 65535),
+        y.clamp(0, 65535),
+        monitor.len()
+    )
+    .into_bytes();
+    message.extend_from_slice(monitor.as_bytes());
+    message
+}
+
 pub fn should_give_up(crashes: &mut VecDeque<Instant>, now: Instant) -> bool {
     crashes.push_back(now);
     while crashes.front().is_some_and(|first| now.duration_since(*first) > CRASH_WINDOW) {
@@ -259,6 +289,18 @@ pub fn should_give_up(crashes: &mut VecDeque<Instant>, now: Instant) -> bool {
 impl GtkFrames {
     pub(crate) fn connected(&self) -> bool {
         self.writer.is_some()
+    }
+
+    pub(crate) fn gave_up(&self) -> bool {
+        self.gave_up
+    }
+
+    pub(crate) fn menu_window(&self) -> Option<WlSurface> {
+        self.menus.values().next().cloned()
+    }
+
+    pub(crate) fn is_painter(&self, pid: i32) -> bool {
+        self.painter_pid.is_some_and(|painter| i64::from(painter) == i64::from(pid))
     }
 
     pub(crate) fn buttons_for(&self, surface: &WlSurface) -> Option<&[(TitlebarButton, Rectangle<i32, Logical>)]> {
@@ -374,9 +416,16 @@ impl GtkFrames {
 }
 
 impl Lucompositor {
+    fn painter_unavailable(&mut self) {
+        self.gtk_frames.gave_up = true;
+        tracing::warn!("no GTK titlebar painter; apps draw their own titlebars");
+        self.sync_decoration_mode();
+    }
+
     pub(crate) fn start_gtk_frames(&mut self) {
         let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) else {
             tracing::warn!("XDG_RUNTIME_DIR is not set; GTK titlebars are unavailable");
+            self.painter_unavailable();
             return;
         };
         let path = PathBuf::from(runtime_dir).join(format!("{}.frames.sock", self.socket_name.to_string_lossy()));
@@ -385,6 +434,7 @@ impl Lucompositor {
             Ok(listener) => listener,
             Err(error) => {
                 tracing::warn!(%error, path = %path.display(), "cannot create the GTK titlebar socket");
+            self.painter_unavailable();
                 return;
             }
         };
@@ -392,6 +442,7 @@ impl Lucompositor {
             .and_then(|()| listener.set_nonblocking(true))
         {
             tracing::warn!(%error, "cannot secure the GTK titlebar socket");
+            self.painter_unavailable();
             return;
         }
         let accepted = self.handle.insert_source(
@@ -412,6 +463,7 @@ impl Lucompositor {
         );
         if let Err(error) = accepted {
             tracing::warn!(error = %error.error, "cannot watch the GTK titlebar socket");
+            self.painter_unavailable();
             return;
         }
         self.gtk_frames.socket_path = Some(path);
@@ -428,11 +480,12 @@ impl Lucompositor {
         match command.spawn() {
             Ok(child) => {
                 tracing::info!("started the GTK titlebar painter");
+                self.gtk_frames.painter_pid = Some(child.id());
                 watch_child(&self.handle, child, |state, status| state.gtk_frames_exited(status));
             }
             Err(error) => {
                 tracing::warn!(%error, "cannot start lunox-frames; windows use their own titlebars");
-                self.gtk_frames.gave_up = true;
+                self.painter_unavailable();
             }
         }
     }
@@ -445,7 +498,7 @@ impl Lucompositor {
         self.disconnect_gtk_frames();
         if should_give_up(&mut self.gtk_frames.crashes, Instant::now()) {
             tracing::error!("the GTK titlebar painter keeps crashing; not restarting it this session");
-            self.gtk_frames.gave_up = true;
+            self.painter_unavailable();
             return;
         }
         let restart = self.handle.insert_source(Timer::from_duration(RESTART_DELAY), |_, _, state| {
@@ -507,7 +560,6 @@ impl Lucompositor {
                 self.gtk_frames.writer = Some(writer);
                 self.gtk_frames.reader_token = Some(token);
                 self.gtk_frames.read_buffer.clear();
-                self.decorations.clear();
             }
             Err(error) => tracing::warn!(error = %error.error, "cannot watch the GTK titlebar painter"),
         }
@@ -518,6 +570,16 @@ impl Lucompositor {
             match take_message(&mut self.gtk_frames.read_buffer) {
                 Ok(None) => return true,
                 Ok(Some(HelperMessage::ThemeChanged)) => self.gtk_frames.forget_painted(),
+                Ok(Some(HelperMessage::Action { id, action })) => {
+                    let window = self
+                        .gtk_frames
+                        .menus
+                        .remove(&id)
+                        .and_then(|surface| self.window_for_surface(&surface));
+                    if let Some(window) = window {
+                        self.window_menu_action(&window, &action);
+                    }
+                }
                 Ok(Some(HelperMessage::Shadow {
                     id,
                     width_px,
@@ -567,6 +629,7 @@ impl Lucompositor {
             return;
         }
         self.gtk_frames.forget_painted();
+        self.gtk_frames.menus.clear();
         self.gtk_frames.read_buffer.clear();
         if set_titlebar_height(crate::core::window::DECORATION_TITLEBAR_HEIGHT) {
             self.titlebar_height_changed();
@@ -574,7 +637,6 @@ impl Lucompositor {
     }
 
     fn titlebar_height_changed(&mut self) {
-        self.decorations.clear();
         let windows: Vec<_> = self.space.elements().cloned().collect();
         for window in windows {
             self.reapply_snap_geometry_for_window(&window);
@@ -645,6 +707,56 @@ impl Lucompositor {
             }
         }
         self.gtk_frames.shadow_for(id, request)
+    }
+
+    pub(crate) fn show_window_menu(&mut self, window: &smithay::desktop::Window, at: Point<f64, Logical>) {
+        if self.buttons_held > 0 {
+            self.pending_window_menu = Some((window.clone(), at));
+            return;
+        }
+        let Some(surface) = crate::core::window::managed_surface(window) else {
+            return;
+        };
+        if !self.gtk_frames.connected() {
+            tracing::warn!("the window menu needs the GTK titlebar painter, which is not running");
+            return;
+        }
+        let Some(output) = self
+            .space
+            .output_under(at)
+            .next()
+            .cloned()
+            .or_else(|| self.output_for_window(window))
+        else {
+            return;
+        };
+        let Some(geometry) = self.space.output_geometry(&output) else {
+            return;
+        };
+        let local = at - geometry.loc.to_f64();
+        let maximized = self.maximized_windows.contains_key(&surface);
+        let monitor = output.physical_properties().model;
+        let frames = &mut self.gtk_frames;
+        let serial = frames.next_serial.wrapping_add(1);
+        let message = encode_menu(
+            serial,
+            local.x.round() as i32 + MENU_POINTER_GAP,
+            local.y.round() as i32 + MENU_POINTER_GAP,
+            maximized,
+            &monitor,
+        );
+        let written = frames.writer.as_mut().map(|writer| writer.write_all(&message));
+        match written {
+            Some(Ok(())) => {
+                frames.next_serial = serial;
+                frames.menus.insert(serial, surface);
+            }
+            Some(Err(error)) => {
+                tracing::warn!(%error, "cannot reach the GTK titlebar painter");
+                self.disconnect_gtk_frames();
+            }
+            None => {}
+        }
     }
 }
 

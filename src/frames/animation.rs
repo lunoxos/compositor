@@ -68,6 +68,7 @@ impl Look {
         self.alpha >= 1.0 && self.scale == (1.0, 1.0) && self.offset == Point::from((0.0, 0.0))
     }
 
+    #[cfg(test)]
     pub fn apply(&self, point: Point<f64, Logical>) -> Point<f64, Logical> {
         Point::from((
             self.pivot.x + (point.x - self.pivot.x) * self.scale.0 + self.offset.x,

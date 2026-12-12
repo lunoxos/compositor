@@ -41,8 +41,7 @@ fn remembered_request(toplevel: &ToplevelSurface) -> Option<Mode> {
 
 impl Lucompositor {
     fn configure_decoration(&self, toplevel: &ToplevelSurface, requested: Option<Mode>) {
-        let mode =
-            negotiated_decoration_mode(requested, self.settings.disable_server_side_decorations());
+        let mode = negotiated_decoration_mode(requested, self.server_side_decorations_disabled());
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(mode);
         });
@@ -51,8 +50,12 @@ impl Lucompositor {
         }
     }
 
+    pub(crate) fn server_side_decorations_disabled(&self) -> bool {
+        self.settings.disable_server_side_decorations() || self.gtk_frames.gave_up()
+    }
+
     pub(crate) fn sync_decoration_mode(&mut self) {
-        let disable = self.settings.disable_server_side_decorations();
+        let disable = self.server_side_decorations_disabled();
         if disable == self.applied_disable_server_side_decorations {
             return;
         }
@@ -67,7 +70,6 @@ impl Lucompositor {
             }
             self.configure_decoration(&toplevel, remembered_request(&toplevel));
         }
-        self.decorations.clear();
         let windows: Vec<_> = self.space.elements().cloned().collect();
         for window in windows {
             self.reapply_snap_geometry_for_window(&window);

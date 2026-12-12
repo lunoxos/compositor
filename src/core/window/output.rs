@@ -117,7 +117,7 @@ impl Lucompositor {
                 .iter()
                 .find(|(old_geo, _)| rect_contains_point(*old_geo, center))
             {
-                self.space.map_element(window, geo.loc + *delta, false);
+                self.relocate_window(&window, geo.loc + *delta);
             }
         }
 
@@ -196,7 +196,7 @@ impl Lucompositor {
             let center = window_center(geo).to_i32_round();
             if !point_in_any_output(center, &surviving) {
                 let target = relocate_rect_to_area(geo, fallback_area);
-                self.space.map_element(window.clone(), target, false);
+                self.relocate_window(&window, target);
                 self.reapply_snap_geometry_for_window(&window);
             }
         }
@@ -261,7 +261,7 @@ impl Lucompositor {
         let windows: Vec<_> = self.space.elements().cloned().collect();
         for window in windows {
             if self.output_for_window(&window).as_ref() == Some(output) {
-                self.apply_snap_geometry(&window, area, true);
+                self.apply_snap_geometry(&window, area, false);
             }
         }
     }

@@ -1,5 +1,4 @@
 use crate::core::{
-    gtk_theme::{ThemeColors, load_theme_colors},
     keybindings::{Action, CustomKeybinding, Keybindings},
     placement::PlacementPolicy,
     window::MAX_WORKSPACE_COUNT,
@@ -14,6 +13,7 @@ use std::{cell::Cell, cell::RefCell, error::Error, io, rc::Rc};
 const SCHEMA_ID: &str = "org.lunox.compositor";
 const KEYBINDINGS_SCHEMA_ID: &str = "org.lunox.compositor.keybindings";
 const GNOME_WM_SCHEMA_ID: &str = "org.gnome.desktop.wm.preferences";
+const GNOME_MOUSE_SCHEMA_ID: &str = "org.gnome.desktop.peripherals.mouse";
 const GNOME_POWER_SCHEMA_ID: &str = "org.gnome.settings-daemon.plugins.power";
 const GNOME_INTERFACE_SCHEMA_ID: &str = "org.gnome.desktop.interface";
 const CUSTOM_KEYBINDING_SCHEMA_ID: &str = "org.lunox.compositor.keybindings.custom-keybinding";
@@ -29,7 +29,6 @@ pub struct CompositorSettings {
     changed: Rc<Cell<bool>>,
     wm_settings: Option<Settings>,
     interface_settings: Option<Settings>,
-    titlebar: Rc<TitlebarSettings>,
     drag: DragSettings,
     disable_server_side_decorations: bool,
     disable_window_shadows: bool,
@@ -244,81 +243,6 @@ impl TitlebarButton {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TitlePosition {
-    Left,
-    Center,
-    Right,
-    Hidden,
-}
-
-impl TitlePosition {
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "left" => Some(Self::Left),
-            "center" => Some(Self::Center),
-            "right" => Some(Self::Right),
-            "hidden" => Some(Self::Hidden),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TitleSource {
-    Title,
-    AppName,
-    Both,
-}
-
-impl TitleSource {
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "title" => Some(Self::Title),
-            "app-name" | "app" => Some(Self::AppName),
-            "both" => Some(Self::Both),
-            _ => None,
-        }
-    }
-
-    pub fn text(self, title: &str, app_id: &str) -> String {
-        match self {
-            Self::Title => title.to_string(),
-            Self::AppName => app_id.to_string(),
-            Self::Both if title.is_empty() => app_id.to_string(),
-            Self::Both if app_id.is_empty() => title.to_string(),
-            Self::Both => format!("{title} — {app_id}"),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct TitlebarSettings {
-    pub left_buttons: Vec<TitlebarButton>,
-    pub right_buttons: Vec<TitlebarButton>,
-    pub title_position: TitlePosition,
-    pub title_source: TitleSource,
-    pub font: String,
-    pub active_color: [f32; 4],
-    pub inactive_color: [f32; 4],
-    pub title_color: [f32; 4],
-    pub inactive_title_color: [f32; 4],
-    pub border_color: [f32; 4],
-    pub close_button: Option<([f32; 4], [f32; 4])>,
-}
-
-const DEFAULT_TITLE_FONT: &str = "Sans 10";
-const LIGHT_ACTIVE_COLOR: [f32; 4] = [0.92, 0.92, 0.92, 1.0];
-const LIGHT_INACTIVE_COLOR: [f32; 4] = [0.95, 0.95, 0.95, 1.0];
-const LIGHT_TITLE_COLOR: [f32; 4] = [0.12, 0.12, 0.12, 1.0];
-const LIGHT_BORDER_COLOR: [f32; 4] = [0.78, 0.78, 0.78, 1.0];
-const LIGHT_INACTIVE_TITLE_COLOR: [f32; 4] = [0.45, 0.45, 0.45, 1.0];
-const DARK_INACTIVE_TITLE_COLOR: [f32; 4] = [0.65, 0.67, 0.72, 1.0];
-const DARK_ACTIVE_COLOR: [f32; 4] = [0.22, 0.23, 0.27, 1.0];
-const DARK_INACTIVE_COLOR: [f32; 4] = [0.16, 0.16, 0.19, 1.0];
-const DARK_TITLE_COLOR: [f32; 4] = [0.88, 0.90, 0.94, 1.0];
-const DARK_BORDER_COLOR: [f32; 4] = [0.12, 0.12, 0.14, 1.0];
-
 impl CompositorSettings {
     pub fn new() -> Result<Self, Box<dyn Error>> {
         let backend = None::<&gio::SettingsBackend>;
@@ -379,7 +303,6 @@ impl CompositorSettings {
             changed,
             wm_settings,
             interface_settings,
-            titlebar: Rc::new(TitlebarSettings::fallback()),
             drag: DragSettings {
                 threshold: 0.0,
                 unmaximize_on_drag: true,
@@ -396,10 +319,6 @@ impl CompositorSettings {
     }
 
     fn refresh_cache(&mut self) {
-        let titlebar = self.read_titlebar();
-        if *self.titlebar != titlebar {
-            self.titlebar = Rc::new(titlebar);
-        }
         self.drag = DragSettings {
             threshold: self.settings.uint("drag-threshold") as f64,
             unmaximize_on_drag: self.settings.boolean("unmaximize-on-drag"),
@@ -506,9 +425,6 @@ impl CompositorSettings {
         }
     }
 
-    pub fn titlebar(&self) -> Rc<TitlebarSettings> {
-        self.titlebar.clone()
-    }
 
     pub fn drag(&self) -> DragSettings {
         self.drag
@@ -536,6 +452,29 @@ impl CompositorSettings {
         Some(request)
     }
 
+    pub fn titlebar_click_action(&self, key: &str) -> String {
+        let fallback = match key {
+            "action-double-click-titlebar" => "toggle-maximize",
+            "action-right-click-titlebar" => "menu",
+            _ => "none",
+        };
+        self.wm_settings
+            .as_ref()
+            .filter(|wm| wm.settings_schema().is_some_and(|schema| schema.has_key(key)))
+            .map(|wm| wm.string(key).to_string())
+            .unwrap_or_else(|| fallback.to_string())
+    }
+
+    pub fn double_click_time(&self) -> std::time::Duration {
+        let milliseconds = find_schema(GNOME_MOUSE_SCHEMA_ID)
+            .ok()
+            .filter(|schema| schema.has_key("double-click"))
+            .map(|schema| Settings::new_full(&schema, self.backend.as_ref(), None).int("double-click"))
+            .filter(|milliseconds| *milliseconds > 0)
+            .unwrap_or(400);
+        std::time::Duration::from_millis(milliseconds as u64)
+    }
+
     pub fn remember_window_positions(&self) -> bool {
         self.settings.boolean("remember-window-positions")
     }
@@ -557,65 +496,6 @@ impl CompositorSettings {
         Some(power.string("power-button-action").to_string())
     }
 
-    fn read_titlebar(&self) -> TitlebarSettings {
-        let button_layout = self
-            .wm_settings
-            .as_ref()
-            .map(|s| s.string("button-layout").to_string())
-            .unwrap_or_else(|| ":minimize,maximize,close".to_string());
-        let (left_buttons, right_buttons) = parse_button_layout(&button_layout);
-
-        let appearance = self.appearance();
-        let is_dark = self
-            .interface_settings
-            .as_ref()
-            .map(|s| s.string("color-scheme").to_string())
-            .unwrap_or_default()
-            == "prefer-dark"
-            || appearance
-                .gtk_theme
-                .to_ascii_lowercase()
-                .contains("dark");
-
-        let prefers_dark = self
-            .interface_settings
-            .as_ref()
-            .is_some_and(|s| s.string("color-scheme") == "prefer-dark");
-        let colors = load_theme_colors(&appearance.gtk_theme, prefers_dark)
-            .unwrap_or_else(|| builtin_theme_colors(is_dark));
-
-        let position_name = self.settings.string("titlebar-title-position");
-        let title_position = TitlePosition::from_name(&position_name).unwrap_or_else(|| {
-            tracing::warn!(name = %position_name, "unknown titlebar-title-position; using center");
-            TitlePosition::Center
-        });
-        let source_name = self.settings.string("titlebar-title-source");
-        let title_source = TitleSource::from_name(&source_name).unwrap_or_else(|| {
-            tracing::warn!(name = %source_name, "unknown titlebar-title-source; using title");
-            TitleSource::Title
-        });
-        let font = resolve_titlebar_font(
-            &self.settings.string("titlebar-font"),
-            self.wm_settings
-                .as_ref()
-                .map(|s| s.string("titlebar-font").to_string())
-                .as_deref(),
-        );
-
-        TitlebarSettings {
-            left_buttons,
-            right_buttons,
-            title_position,
-            title_source,
-            font,
-            active_color: colors.active_bg,
-            inactive_color: colors.inactive_bg,
-            title_color: colors.title,
-            inactive_title_color: colors.inactive_title,
-            border_color: colors.border,
-            close_button: colors.close_button,
-        }
-    }
 
     pub fn screen_blank_timeout(&self) -> Option<std::time::Duration> {
         let seconds = self.settings.uint("screen-blank-timeout");
@@ -710,60 +590,6 @@ impl CompositorSettings {
     pub fn fallback_color(&self) -> [f32; 4] {
         self.fallback_color
     }
-}
-
-impl TitlebarSettings {
-    fn fallback() -> Self {
-        Self {
-            left_buttons: Vec::new(),
-            right_buttons: vec![
-                TitlebarButton::Minimize,
-                TitlebarButton::Maximize,
-                TitlebarButton::Close,
-            ],
-            title_position: TitlePosition::Center,
-            title_source: TitleSource::Title,
-            font: DEFAULT_TITLE_FONT.to_string(),
-            active_color: LIGHT_ACTIVE_COLOR,
-            inactive_color: LIGHT_INACTIVE_COLOR,
-            title_color: LIGHT_TITLE_COLOR,
-            inactive_title_color: LIGHT_INACTIVE_TITLE_COLOR,
-            border_color: LIGHT_BORDER_COLOR,
-            close_button: None,
-        }
-    }
-}
-
-fn builtin_theme_colors(dark: bool) -> ThemeColors {
-    if dark {
-        ThemeColors {
-            active_bg: DARK_ACTIVE_COLOR,
-            inactive_bg: DARK_INACTIVE_COLOR,
-            title: DARK_TITLE_COLOR,
-            inactive_title: DARK_INACTIVE_TITLE_COLOR,
-            border: DARK_BORDER_COLOR,
-            close_button: None,
-        }
-    } else {
-        ThemeColors {
-            active_bg: LIGHT_ACTIVE_COLOR,
-            inactive_bg: LIGHT_INACTIVE_COLOR,
-            title: LIGHT_TITLE_COLOR,
-            inactive_title: LIGHT_INACTIVE_TITLE_COLOR,
-            border: LIGHT_BORDER_COLOR,
-            close_button: None,
-        }
-    }
-}
-
-fn resolve_titlebar_font(own: &str, gnome: Option<&str>) -> String {
-    [Some(own), gnome]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .find(|font| !font.is_empty())
-        .unwrap_or(DEFAULT_TITLE_FONT)
-        .to_string()
 }
 
 pub fn watch_for_changes(notify: impl Fn() + Send + Sync + 'static) -> io::Result<()> {
@@ -911,29 +737,6 @@ fn strings(settings: &Settings, key: &str) -> Vec<String> {
     settings.strv(key).iter().map(|value| value.to_string()).collect()
 }
 
-fn parse_button_layout(layout: &str) -> (Vec<TitlebarButton>, Vec<TitlebarButton>) {
-    let mut parts = layout.splitn(2, ':');
-    let left_str = parts.next().unwrap_or("");
-    let right_str = parts.next().unwrap_or("");
-
-    let parse_side = |s: &str| -> Vec<TitlebarButton> {
-        let mut buttons = Vec::new();
-        for name in s.split(',') {
-            let name = name.trim();
-            if name.is_empty() || name == "appmenu" {
-                continue;
-            }
-            match TitlebarButton::from_name(name) {
-                Some(button) if !buttons.contains(&button) => buttons.push(button),
-                Some(_) => {}
-                None => tracing::warn!(%name, "unknown decoration button; ignoring"),
-            }
-        }
-        buttons
-    };
-
-    (parse_side(left_str), parse_side(right_str))
-}
 
 fn is_valid_custom_id(id: &str) -> bool {
     !id.is_empty()

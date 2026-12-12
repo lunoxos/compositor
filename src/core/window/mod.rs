@@ -5,12 +5,13 @@ mod geometry;
 pub(crate) mod kind;
 mod lifecycle;
 pub(crate) mod memory;
+pub(crate) mod titlebar_actions;
 mod output;
 mod types;
 mod states;
 mod workspaces;
 
-pub use decoration::{decoration_frame, decoration_titlebar};
+pub use decoration::{decoration_frame, decoration_titlebar, titlebar_height};
 pub(crate) use decoration::{
     DECORATION_TITLEBAR_HEIGHT, set_titlebar_height, uses_server_side_decorations, window_frame_size,
     window_inset,
