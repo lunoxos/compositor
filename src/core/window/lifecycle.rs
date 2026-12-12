@@ -353,7 +353,10 @@ impl Lucompositor {
         let keeps_geometry = self.maximized_windows.contains_key(surface)
             || self.tiled_windows.contains_key(surface)
             || self.fullscreen_windows.contains_key(surface);
-        if !keeps_geometry && let Some(location) = self.new_window_location(&window, size) {
+        if !keeps_geometry
+            && !self.restore_remembered_window(&window)
+            && let Some(location) = self.new_window_location(&window, size)
+        {
             self.space.map_element(window.clone(), location, false);
         }
         self.focus_window_from_pointer(window, SERIAL_COUNTER.next_serial());
@@ -443,6 +446,7 @@ impl Lucompositor {
             None
         };
         if let Some(window) = self.window_for_surface(wl_surface) {
+            self.remember_window(&window);
             self.animate_close(&window);
             self.space.unmap_elem(&window);
         }

@@ -81,6 +81,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tracing::warn!(?error, "failed to start Xwayland");
         }
         state.start_gtk_frames();
+        state.start_window_memory();
 
         if owns_session {
             state.start_logind();
@@ -101,6 +102,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.run_redraw_hook();
     })?;
 
+    if !safe_mode.is_on() {
+        state.save_window_memory();
+    }
     if owns_session && !safe_mode.is_on() {
         state.stop_systemd_session();
     }

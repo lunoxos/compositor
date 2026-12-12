@@ -109,6 +109,21 @@
       <summary>Crash Lunox on purpose, for testing safe mode</summary>
       <description>Setting panic, abort or freeze makes Lunox fail that way at once: an internal error, an instant crash with a core dump, or a hang that the watchdog stops after 10 seconds. The key resets itself to none first, so the next start is normal.</description>
     </key>
+    <key name="remember-window-positions" type="b">
+      <default>true</default>
+      <summary>Remember where windows were</summary>
+      <description>Each app's main window opens where it was last time, with the same size, and maximized or tiled again if it was. The memory survives restarts and is kept in ~/.local/state/lunox/windows.</description>
+    </key>
+    <key name="restore-apps" type="s">
+      <choices>
+        <choice value="always"/>
+        <choice value="after-crash"/>
+        <choice value="never"/>
+      </choices>
+      <default>'always'</default>
+      <summary>Reopen the apps of the last session</summary>
+      <description>always: at every login and after the desktop restarts from a crash, reopen the apps that were open, like KDE's "restore previous session". after-crash: only after a crash restart. never: start with no apps. Apps with their own recovery, such as browsers, bring back their tabs and documents.</description>
+    </key>
     <key name="lock-command" type="as">
       <default>[]</default>
       <summary>Lock screen program</summary>

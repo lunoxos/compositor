@@ -4,6 +4,7 @@ mod decoration;
 mod geometry;
 pub(crate) mod kind;
 mod lifecycle;
+pub(crate) mod memory;
 mod output;
 mod types;
 mod states;

@@ -536,6 +536,14 @@ impl CompositorSettings {
         Some(request)
     }
 
+    pub fn remember_window_positions(&self) -> bool {
+        self.settings.boolean("remember-window-positions")
+    }
+
+    pub fn restore_apps(&self) -> String {
+        self.settings.string("restore-apps").to_string()
+    }
+
     pub fn lock_command(&self) -> Vec<String> {
         self.settings.strv("lock-command").iter().map(|part| part.to_string()).collect()
     }
