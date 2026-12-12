@@ -124,6 +124,9 @@ pub struct Lucompositor {
     pub(crate) renderer_context:
         Option<smithay::backend::renderer::ContextId<smithay::backend::renderer::gles::GlesTexture>>,
     pub(crate) animations: crate::frames::window_animations::WindowAnimations,
+    pub(crate) dmabuf_state: smithay::wayland::dmabuf::DmabufState,
+    pub(crate) dmabuf_global: Option<smithay::wayland::dmabuf::DmabufGlobal>,
+    pub(crate) dmabuf_importer: Option<crate::wayland::dmabuf::DmabufImporter>,
     pub(crate) decoration_fades: crate::frames::decoration::DecorationFades,
     pub(crate) decoration_recipes:
         std::collections::HashMap<WlSurface, Vec<crate::frames::window_animations::DecorationPiece>>,
@@ -352,6 +355,9 @@ impl Lucompositor {
             decoration_pressed: None,
             renderer_context: None,
             animations: Default::default(),
+            dmabuf_state: smithay::wayland::dmabuf::DmabufState::new(),
+            dmabuf_global: None,
+            dmabuf_importer: None,
             decoration_recipes: Default::default(),
             decoration_fades: Default::default(),
             fractional_scale_manager_state,

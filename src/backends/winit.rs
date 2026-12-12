@@ -82,12 +82,34 @@ pub fn init_winit(
 
     state.attach_output(&output);
 
+    let render_node = smithay::backend::egl::EGLDevice::device_for_display(backend.renderer().egl_context().display())
+        .ok()
+        .and_then(|device| device.try_get_render_node().ok().flatten())
+        .map(|node| node.dev_id());
+    let client_formats: Vec<_> = smithay::backend::renderer::ImportDma::dmabuf_formats(backend.renderer())
+        .into_iter()
+        .collect();
+
     let damage_tracker = OutputDamageTracker::from_output(&output);
     let runtime = Rc::new(RefCell::new(WinitRuntime {
         backend,
         output,
         damage_tracker,
     }));
+    let import_runtime = Rc::downgrade(&runtime);
+    state.share_gpu_buffers(
+        render_node,
+        client_formats,
+        Some(Box::new(move |dmabuf| {
+            let Some(runtime) = import_runtime.upgrade() else {
+                return false;
+            };
+            let Ok(mut runtime) = runtime.try_borrow_mut() else {
+                return true;
+            };
+            smithay::backend::renderer::ImportDma::import_dmabuf(runtime.backend.renderer(), dmabuf, None).is_ok()
+        })),
+    );
 
     let event_runtime = runtime.clone();
     event_loop.handle().insert_source(winit, move |event, _, state| {

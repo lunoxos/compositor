@@ -10,7 +10,7 @@ use smithay::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
-            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode,
+            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType,
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
         },
@@ -285,6 +285,29 @@ pub fn init_tty(
     if runtime.borrow().outputs.is_empty() {
         return Err("no connected desktop display was found".into());
     }
+
+    let render_node = drm_node
+        .node_with_type(NodeType::Render)
+        .and_then(Result::ok)
+        .unwrap_or(drm_node)
+        .dev_id();
+    let client_formats: Vec<_> = smithay::backend::renderer::ImportDma::dmabuf_formats(&runtime.borrow().renderer)
+        .into_iter()
+        .collect();
+    let import_runtime = Rc::downgrade(&runtime);
+    state.share_gpu_buffers(
+        Some(render_node),
+        client_formats,
+        Some(Box::new(move |dmabuf| {
+            let Some(runtime) = import_runtime.upgrade() else {
+                return false;
+            };
+            let Ok(mut runtime) = runtime.try_borrow_mut() else {
+                return true;
+            };
+            smithay::backend::renderer::ImportDma::import_dmabuf(&mut runtime.renderer, dmabuf, None).is_ok()
+        })),
+    );
 
     let drm_runtime = runtime.clone();
     event_loop

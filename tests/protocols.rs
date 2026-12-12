@@ -235,3 +235,30 @@ fn a_closed_window_leaves_nothing_behind_in_any_window_list() {
     assert!(!state.window_mru.contains(&surface));
     assert_eq!(state.seat.get_keyboard().unwrap().current_focus(), None);
 }
+
+#[test]
+fn apps_can_share_gpu_buffers_once_the_renderer_offers_formats() {
+    use smithay::backend::allocator::{Format, Fourcc, Modifier};
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    let before = connect(&mut event_loop, &mut state);
+    assert!(!before.has_global("zwp_linux_dmabuf_v1"));
+
+    state.share_gpu_buffers(
+        None,
+        vec![Format {
+            code: Fourcc::Argb8888,
+            modifier: Modifier::Linear,
+        }],
+        None,
+    );
+    let app = connect(&mut event_loop, &mut state);
+    assert!(app.has_global("zwp_linux_dmabuf_v1"));
+}
+
+#[test]
+fn a_renderer_without_gpu_formats_does_not_advertise_buffer_sharing() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    state.share_gpu_buffers(None, Vec::new(), None);
+    let app = connect(&mut event_loop, &mut state);
+    assert!(!app.has_global("zwp_linux_dmabuf_v1"));
+}
