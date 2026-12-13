@@ -7,6 +7,7 @@ SESSION_DIR ?= $(DATADIR)/wayland-sessions
 PORTAL_DIR ?= $(DATADIR)/xdg-desktop-portal
 SYSTEMD_USER_DIR ?= $(PREFIX)/lib/systemd/user
 GEOCLUE_CONF_DIR ?= /etc/geoclue/conf.d
+XDPW_CONF_DIR ?= /etc/xdg/xdg-desktop-portal-wlr
 CARGO ?= cargo
 LUSHELL_DIR ?= $(abspath $(CURDIR)/../shell)
 DEV_ROOT ?= $(abspath $(CURDIR)/..)
@@ -50,6 +51,7 @@ install:
 	chmod 644 '$(DESTDIR)$(SESSION_DIR)/lunox.desktop'
 	install -Dm644 session/lunox-portals.conf '$(DESTDIR)$(PORTAL_DIR)/lunox-portals.conf'
 	install -Dm644 data/90-lunox-geoclue.conf '$(DESTDIR)$(GEOCLUE_CONF_DIR)/90-lunox.conf'
+	install -Dm644 data/xdg-desktop-portal-wlr-Lunox '$(DESTDIR)$(XDPW_CONF_DIR)/Lunox'
 	install -Dm644 session/lunox-session.target '$(DESTDIR)$(SYSTEMD_USER_DIR)/lunox-session.target'
 	install -Dm644 session/lunox-compositor-session.target '$(DESTDIR)$(SYSTEMD_USER_DIR)/lunox-compositor-session.target'
 	rm -f '$(DESTDIR)$(SYSTEMD_USER_DIR)/lunox-autostart.target'
@@ -78,6 +80,7 @@ uninstall:
 	rm -f '$(DESTDIR)$(SESSION_DIR)/lunox.desktop'
 	rm -f '$(DESTDIR)$(PORTAL_DIR)/lunox-portals.conf'
 	rm -f '$(DESTDIR)$(GEOCLUE_CONF_DIR)/90-lunox.conf'
+	rm -f '$(DESTDIR)$(XDPW_CONF_DIR)/Lunox'
 	rm -f '$(DESTDIR)$(SYSTEMD_USER_DIR)/lunox-session.target' '$(DESTDIR)$(SYSTEMD_USER_DIR)/lunox-compositor-session.target' '$(DESTDIR)$(SYSTEMD_USER_DIR)/lunox-autostart.target' '$(DESTDIR)$(SYSTEMD_USER_DIR)/lunox-compositor.service'
 	for schema in $(notdir $(SCHEMA_FILES)); do rm -f '$(DESTDIR)$(SCHEMA_DIR)/'"$$schema"; done
 	@if [ -z '$(DESTDIR)' ]; then glib-compile-schemas '$(SCHEMA_DIR)'; fi

@@ -154,6 +154,7 @@ impl CompositorHandler for Lucompositor {
 
         xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
         self.sync_toplevel_metadata(surface);
+        self.apply_toplevel_icon(surface);
         resize_grab::handle_commit(&mut self.space, surface);
 
         if matches!(

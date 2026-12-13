@@ -435,6 +435,14 @@ impl Lucompositor {
             InputEvent::TouchUp { event, .. } => self.on_touch_up::<I>(event),
             InputEvent::TouchFrame { .. } => self.on_touch_frame(),
             InputEvent::TouchCancel { .. } => self.on_touch_cancel(),
+            InputEvent::GestureSwipeBegin { event, .. } => self.on_gesture_swipe_begin::<I>(event),
+            InputEvent::GestureSwipeUpdate { event, .. } => self.on_gesture_swipe_update::<I>(event),
+            InputEvent::GestureSwipeEnd { event, .. } => self.on_gesture_swipe_end::<I>(event),
+            InputEvent::GesturePinchBegin { event, .. } => self.on_gesture_pinch_begin::<I>(event),
+            InputEvent::GesturePinchUpdate { event, .. } => self.on_gesture_pinch_update::<I>(event),
+            InputEvent::GesturePinchEnd { event, .. } => self.on_gesture_pinch_end::<I>(event),
+            InputEvent::GestureHoldBegin { event, .. } => self.on_gesture_hold_begin::<I>(event),
+            InputEvent::GestureHoldEnd { event, .. } => self.on_gesture_hold_end::<I>(event),
             _ => {}
         }
     }

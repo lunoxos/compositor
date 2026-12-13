@@ -9,6 +9,7 @@ pub mod output_management;
 pub mod session;
 pub mod shortcuts_inhibit;
 pub mod text_input;
+pub mod toplevel_icon;
 pub mod toplevel_list;
 pub mod workspace;
 pub mod xdg_activation;
@@ -223,8 +224,6 @@ impl smithay::wayland::xdg_foreign::XdgForeignHandler for Lucompositor {
         &mut self.xdg_foreign_state
     }
 }
-
-impl smithay::wayland::xdg_toplevel_icon::XdgToplevelIconHandler for Lucompositor {}
 
 impl smithay::wayland::xdg_system_bell::XdgSystemBellHandler for Lucompositor {
     fn ring(&mut self, _surface: Option<WlSurface>) {

@@ -67,6 +67,8 @@ struct TtyOutput {
     disabled: bool,
     dmabuf_feedback: Option<OutputDmabufFeedback>,
     failing_since: Option<Instant>,
+    content_type: Option<content_type::ContentTypeProperty>,
+    content_type_sent: Option<u64>,
 }
 
 impl TtyOutput {
@@ -343,6 +345,7 @@ impl TtyRuntime {
         };
         output.change_current_state(Some(wl_mode), saved.transform, Some(scale), None);
 
+        let content_type = content_type::ContentTypeProperty::find(self.output_manager.lock().device(), connector.handle());
         let planes = self.output_manager.lock().device().planes(&crtc)?;
         let drm_output = self.output_manager.lock().initialize_output::<_, TtyRenderElement>(
             crtc,
@@ -387,6 +390,8 @@ impl TtyRuntime {
             disabled,
             dmabuf_feedback: None,
             failing_since: None,
+            content_type,
+            content_type_sent: None,
         });
         Ok(())
     }
@@ -497,11 +502,20 @@ pub fn init_tty(
         return Err("no connected desktop display was found".into());
     }
 
-    let render_node = drm_node
+    let render_drm_node = drm_node
         .node_with_type(NodeType::Render)
         .and_then(Result::ok)
-        .unwrap_or(drm_node)
-        .dev_id();
+        .unwrap_or(drm_node);
+    let render_node = render_drm_node.dev_id();
+    let capture_formats: Vec<_> = runtime
+        .borrow()
+        .renderer
+        .egl_context()
+        .dmabuf_render_formats()
+        .iter()
+        .copied()
+        .collect();
+    state.offer_gpu_capture(render_drm_node, capture_formats);
     let client_formats: Vec<_> = smithay::backend::renderer::ImportDma::dmabuf_formats(&runtime.borrow().renderer)
         .into_iter()
         .collect();
@@ -815,11 +829,21 @@ fn render_crtc(
             outputs,
             renderer,
             drm_node,
+            output_manager,
             ..
         } = &mut *runtime;
         let Some(entry) = outputs.iter_mut().find(|entry| entry.crtc == crtc) else {
             return;
         };
+        if let Some(property) = entry.content_type.as_ref()
+            && let Some(value) = property.value(content_type::hdmi_content_type(state.output_content_type(&entry.output)))
+            && entry.content_type_sent != Some(value)
+        {
+            match property.set(output_manager.lock().device(), entry.connector, value) {
+                Ok(()) => entry.content_type_sent = Some(value),
+                Err(error) => tracing::debug!(%error, output = %entry.output.name(), "the monitor did not take the content type yet"),
+            }
+        }
         if timer_generation.is_some_and(|generation| generation != entry.repaint_generation) {
             return;
         }
@@ -913,5 +937,6 @@ fn output_frame_interval(output: &Output) -> Duration {
         .unwrap_or(Duration::from_millis(16))
 }
 
+mod content_type;
 mod render;
 use render::{TtyRenderElement, render_output_frame};

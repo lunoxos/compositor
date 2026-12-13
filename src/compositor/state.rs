@@ -99,6 +99,7 @@ pub struct Lucompositor {
     pub cursor_shape_state: CursorShapeManagerState,
     pub pointer_constraints_state: PointerConstraintsState,
     pub(crate) keyboard_shortcuts_inhibit_state: smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
+    pub(crate) pointer_gestures_state: smithay::wayland::pointer_gestures::PointerGesturesState,
     pub relative_pointer_state: RelativePointerManagerState,
     pub text_input_state: TextInputManagerState,
     pub input_method_state: InputMethodManagerState,
@@ -145,6 +146,7 @@ pub struct Lucompositor {
     pub output_capture_source_state: OutputCaptureSourceState,
     pub(crate) toplevel_capture_source_state: ToplevelCaptureSourceState,
     pub(crate) toplevel_list: crate::wayland::toplevel_list::ToplevelList,
+    pub(crate) toplevel_icons: crate::wayland::toplevel_icon::ToplevelIcons,
     pub image_copy_capture_state: ImageCopyCaptureState,
     pub(crate) capture: CaptureState,
     pub(crate) gtk_frames: crate::frames::gtk_frames::GtkFrames,
@@ -283,6 +285,7 @@ impl Lucompositor {
         let pointer_constraints_state = PointerConstraintsState::new::<Self>(&dh);
         let keyboard_shortcuts_inhibit_state =
             smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState::new::<Self>(&dh);
+        let pointer_gestures_state = smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(&dh);
         let relative_pointer_state = RelativePointerManagerState::new::<Self>(&dh);
         let text_input_state = TextInputManagerState::new::<Self>(&dh);
         let input_method_state =
@@ -401,6 +404,7 @@ impl Lucompositor {
             cursor_shape_state,
             pointer_constraints_state,
             keyboard_shortcuts_inhibit_state,
+            pointer_gestures_state,
             relative_pointer_state,
             text_input_state,
             input_method_state,
@@ -447,6 +451,7 @@ impl Lucompositor {
             output_capture_source_state,
             toplevel_capture_source_state,
             toplevel_list,
+            toplevel_icons: Default::default(),
             image_copy_capture_state,
             capture: CaptureState::default(),
             gtk_frames: Default::default(),

@@ -193,6 +193,7 @@ impl Lucompositor {
         }
         self.switcher.read_buffer.clear();
         self.switcher.client = Some(SwitcherClient { writer, id });
+        self.replay_toplevel_icons();
         if self.switcher.session.is_some() {
             self.send_switcher_show();
         }

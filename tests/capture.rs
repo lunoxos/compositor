@@ -32,3 +32,23 @@ fn a_client_buffer_that_is_too_small_is_rejected_instead_of_overflowing() {
     assert!(!copy_rgba_into_shm(&rgba, 2, 2, &mut shm, 8));
     assert!(!copy_rgba_into_shm(&rgba, 2, 2, &mut [0u8; 32], 4));
 }
+
+#[test]
+fn gpu_capture_offers_only_rgb_formats_the_gpu_can_render_with_their_modifiers() {
+    use super::gpu_capture_formats;
+    use smithay::backend::allocator::{Format, Fourcc, Modifier};
+    let render = [
+        Format { code: Fourcc::Xrgb8888, modifier: Modifier::Linear },
+        Format { code: Fourcc::Xrgb8888, modifier: Modifier::Invalid },
+        Format { code: Fourcc::Nv12, modifier: Modifier::Linear },
+        Format { code: Fourcc::Abgr8888, modifier: Modifier::Linear },
+    ];
+    assert_eq!(
+        gpu_capture_formats(render),
+        vec![
+            (Fourcc::Xrgb8888, vec![Modifier::Linear, Modifier::Invalid]),
+            (Fourcc::Abgr8888, vec![Modifier::Linear]),
+        ]
+    );
+    assert!(gpu_capture_formats([]).is_empty());
+}

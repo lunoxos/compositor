@@ -1,4 +1,5 @@
 pub mod color;
+pub mod gestures;
 pub mod input;
 pub mod keybindings;
 pub mod monitors;

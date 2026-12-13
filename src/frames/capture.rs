@@ -1,6 +1,7 @@
 use smithay::{
     backend::{
-        allocator::Fourcc,
+        allocator::{Format, Fourcc, Modifier},
+        drm::DrmNode,
         renderer::{
             Bind, ExportMem, Frame as _, Offscreen, Renderer,
             gles::{GlesRenderer, GlesTexture},
@@ -18,8 +19,9 @@ use smithay::{
             ImageCaptureSource, ImageCaptureSourceHandler, OutputCaptureSourceHandler,
             OutputCaptureSourceState, ToplevelCaptureSourceHandler, ToplevelCaptureSourceState,
         },
+        dmabuf::get_dmabuf,
         image_copy_capture::{
-            BufferConstraints, CaptureFailureReason, Frame, ImageCopyCaptureHandler,
+            BufferConstraints, CaptureFailureReason, DmabufConstraints, Frame, ImageCopyCaptureHandler,
             ImageCopyCaptureState, Session, SessionRef,
         },
         shm::with_buffer_contents_mut,
@@ -69,6 +71,24 @@ pub fn has_new_content(served: Option<u64>, current: u64) -> bool {
 pub(crate) struct CaptureState {
     sessions: Vec<Session>,
     pending: Vec<PendingCapture>,
+    gpu_buffers: Option<DmabufConstraints>,
+}
+
+const GPU_CAPTURE_FORMATS: [Fourcc; 4] = [Fourcc::Xrgb8888, Fourcc::Argb8888, Fourcc::Xbgr8888, Fourcc::Abgr8888];
+
+pub fn gpu_capture_formats(render_formats: impl IntoIterator<Item = Format>) -> Vec<(Fourcc, Vec<Modifier>)> {
+    let render_formats: Vec<Format> = render_formats.into_iter().collect();
+    GPU_CAPTURE_FORMATS
+        .iter()
+        .filter_map(|code| {
+            let modifiers: Vec<Modifier> = render_formats
+                .iter()
+                .filter(|format| format.code == *code)
+                .map(|format| format.modifier)
+                .collect();
+            (!modifiers.is_empty()).then(|| (*code, modifiers))
+        })
+        .collect()
 }
 
 pub fn copy_rgba_into_shm(
@@ -92,12 +112,12 @@ pub fn copy_rgba_into_shm(
     true
 }
 
-fn output_constraints(output: &Output) -> Option<BufferConstraints> {
+fn output_constraints(output: &Output, dma: Option<DmabufConstraints>) -> Option<BufferConstraints> {
     let mode = output.current_mode()?;
     Some(BufferConstraints {
         size: Size::<i32, BufferCoords>::from((mode.size.w, mode.size.h)),
         shm: vec![wl_shm::Format::Argb8888, wl_shm::Format::Xrgb8888],
-        dma: None,
+        dma,
     })
 }
 
@@ -109,11 +129,11 @@ fn source_toplevel(source: &ImageCaptureSource) -> Option<ForeignToplevelHandle>
     source.user_data().get::<ForeignToplevelWeakHandle>()?.upgrade()
 }
 
-fn window_constraints(size: Size<i32, Physical>) -> BufferConstraints {
+fn window_constraints(size: Size<i32, Physical>, dma: Option<DmabufConstraints>) -> BufferConstraints {
     BufferConstraints {
         size: Size::<i32, BufferCoords>::from((size.w.max(1), size.h.max(1))),
         shm: vec![wl_shm::Format::Argb8888, wl_shm::Format::Xrgb8888],
-        dma: None,
+        dma,
     }
 }
 
@@ -146,11 +166,14 @@ impl ImageCopyCaptureHandler for Lucompositor {
 
     fn capture_constraints(&mut self, source: &ImageCaptureSource) -> Option<BufferConstraints> {
         if let Some(output) = source_output(source) {
-            return output_constraints(&output);
+            return output_constraints(&output, self.capture.gpu_buffers.clone());
         }
         let surface = self.toplevel_list.surface_of(&source_toplevel(source)?)?;
         let (_, scale) = self.capturable_window(&surface)?;
-        Some(window_constraints(self.window_capture_size(&surface, scale)?))
+        Some(window_constraints(
+            self.window_capture_size(&surface, scale)?,
+            self.capture.gpu_buffers.clone(),
+        ))
     }
 
     fn new_session(&mut self, session: Session) {
@@ -212,8 +235,19 @@ impl Lucompositor {
         }
     }
 
+    pub(crate) fn offer_gpu_capture(&mut self, node: DrmNode, render_formats: impl IntoIterator<Item = Format>) {
+        let formats = gpu_capture_formats(render_formats);
+        if formats.is_empty() {
+            tracing::info!("the GPU cannot render into shareable buffers; screen capture copies through memory");
+            self.capture.gpu_buffers = None;
+            return;
+        }
+        tracing::info!(formats = formats.len(), "screen capture can stay on the GPU");
+        self.capture.gpu_buffers = Some(DmabufConstraints { node, formats });
+    }
+
     pub(crate) fn resize_capture_sessions(&mut self, output: &Output) {
-        let Some(constraints) = output_constraints(output) else {
+        let Some(constraints) = output_constraints(output, self.capture.gpu_buffers.clone()) else {
             return;
         };
         for session in &self.capture.sessions {
@@ -281,7 +315,7 @@ fn capture_window(
         return Some(frame);
     }
     let size = window.geometry().size.to_physical_precise_round(scale);
-    let constraints = window_constraints(size);
+    let constraints = window_constraints(size, state.capture.gpu_buffers.clone());
     if session.current_constraints().map(|current| current.size) != Some(constraints.size) {
         session.update_constraints(constraints);
         frame.fail(CaptureFailureReason::BufferConstraints);
@@ -292,7 +326,7 @@ fn capture_window(
         .map(SceneElement::Window)
         .collect();
     let size = Size::<i32, Physical>::from((size.w.max(1), size.h.max(1)));
-    match draw_into_shm(renderer, size, scale, [0.0, 0.0, 0.0, 0.0], &elements, &frame.buffer()) {
+    match draw_into_buffer(renderer, size, scale, [0.0, 0.0, 0.0, 0.0], &elements, &frame.buffer()) {
         Ok(()) => {
             served.0.set(Some(current));
             frame.success(Transform::Normal, None, state.start_time.elapsed());
@@ -338,7 +372,31 @@ fn render_capture(
         scene_elements(state, renderer, output, fullscreen_space.as_ref())
             .ok_or("could not collect the scene")?,
     );
-    draw_into_shm(renderer, size, scale, clear_color, &elements, buffer)
+    draw_into_buffer(renderer, size, scale, clear_color, &elements, buffer)
+}
+
+fn draw_into_buffer(
+    renderer: &mut GlesRenderer,
+    size: Size<i32, Physical>,
+    scale: f64,
+    clear_color: [f32; 4],
+    elements: &[SceneElement],
+    buffer: &WlBuffer,
+) -> Result<(), String> {
+    let Ok(dmabuf) = get_dmabuf(buffer) else {
+        return draw_into_shm(renderer, size, scale, clear_color, elements, buffer);
+    };
+    let mut dmabuf = dmabuf.clone();
+    let mut target = renderer.bind(&mut dmabuf).map_err(|error| format!("{error:?}"))?;
+    let full = [Rectangle::from_size(size)];
+    let mut frame = renderer
+        .render(&mut target, size, Transform::Normal)
+        .map_err(|error| format!("{error:?}"))?;
+    frame.clear(clear_color.into(), &full).map_err(|error| format!("{error:?}"))?;
+    draw_render_elements::<GlesRenderer, _, _>(&mut frame, scale, elements, &full).map_err(|error| format!("{error:?}"))?;
+    let sync = frame.finish().map_err(|error| format!("{error:?}"))?;
+    let _ = sync.wait();
+    Ok(())
 }
 
 fn draw_into_shm(

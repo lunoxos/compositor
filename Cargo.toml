@@ -12,7 +12,7 @@ path = "tests/live_session.rs"
 tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
 tracing = "0.1"
 bitflags = "2.2.1"
-cairo-rs = { version = "0.22", default-features = false }
+cairo-rs = { version = "0.22", default-features = false, features = ["png"] }
 gio = "0.22"
 pango = "0.22"
 pangocairo = "0.22"
