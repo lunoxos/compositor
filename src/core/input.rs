@@ -96,6 +96,16 @@ impl Lucompositor {
                             return FilterResult::Intercept(());
                         }
 
+                        let inhibited = state.shortcuts_inhibited();
+                        if key_state == KeyState::Pressed
+                            && modifiers.logo
+                            && key.modified_sym() == Keysym::Escape
+                            && state.toggle_shortcuts_inhibitor()
+                        {
+                            state.shortcut_keys.insert(keycode);
+                            return FilterResult::Intercept(());
+                        }
+
                         if key_state == KeyState::Pressed
                             && let Some((shortcut, binding)) = bindings
                                 .find_entry(
@@ -118,6 +128,12 @@ impl Lucompositor {
                                 })
                         {
                             if state.is_locked() && !binding.allowed_while_locked() {
+                                return FilterResult::Forward;
+                            }
+                            if crate::wayland::shortcuts_inhibit::shortcut_goes_to_app(
+                                inhibited,
+                                binding.allowed_while_locked(),
+                            ) {
                                 return FilterResult::Forward;
                             }
                             state.shortcut_keys.insert(keycode);

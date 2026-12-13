@@ -98,6 +98,7 @@ pub struct Lucompositor {
     pub viewporter_state: ViewporterState,
     pub cursor_shape_state: CursorShapeManagerState,
     pub pointer_constraints_state: PointerConstraintsState,
+    pub(crate) keyboard_shortcuts_inhibit_state: smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
     pub relative_pointer_state: RelativePointerManagerState,
     pub text_input_state: TextInputManagerState,
     pub input_method_state: InputMethodManagerState,
@@ -280,6 +281,8 @@ impl Lucompositor {
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&dh);
         let pointer_constraints_state = PointerConstraintsState::new::<Self>(&dh);
+        let keyboard_shortcuts_inhibit_state =
+            smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState::new::<Self>(&dh);
         let relative_pointer_state = RelativePointerManagerState::new::<Self>(&dh);
         let text_input_state = TextInputManagerState::new::<Self>(&dh);
         let input_method_state =
@@ -397,6 +400,7 @@ impl Lucompositor {
             viewporter_state,
             cursor_shape_state,
             pointer_constraints_state,
+            keyboard_shortcuts_inhibit_state,
             relative_pointer_state,
             text_input_state,
             input_method_state,
@@ -608,7 +612,7 @@ impl Lucompositor {
             let output_origin = output_geometry.loc.to_f64();
             let output_position = pos - output_origin;
             let map = smithay::desktop::layer_map_for_output(output);
-            let fullscreen = self.fullscreen_window_for_output(output).is_some();
+            let fullscreen = self.covering_fullscreen_window(output).is_some();
             for &layer in crate::frames::scene::visible_layers(fullscreen, true) {
                 if let Some(layer_surface) = map.layer_under(layer, output_position) {
                     let Some(geo) = map.layer_geometry(layer_surface) else {

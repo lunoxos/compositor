@@ -291,8 +291,23 @@ impl Lucompositor {
             .find(|fullscreen| fullscreen.output == *output)
     }
 
-    pub fn fullscreen_space_for_output(&self, output: &Output) -> Option<Space<Window>> {
+    pub fn covering_fullscreen_window(&self, output: &Output) -> Option<&FullscreenWindow> {
         let fullscreen = self.fullscreen_window_for_output(output)?;
+        let area = self.space.output_geometry(output)?;
+        let top = self
+            .space
+            .elements()
+            .rev()
+            .filter(|window| {
+                !crate::core::window::managed_surface(window)
+                    .is_some_and(|surface| crate::core::window::is_always_on_top(&surface))
+            })
+            .find(|window| self.space.element_geometry(window).is_some_and(|geometry| geometry.overlaps(area)))?;
+        (*top == fullscreen.window).then_some(fullscreen)
+    }
+
+    pub fn fullscreen_space_for_output(&self, output: &Output) -> Option<Space<Window>> {
+        let fullscreen = self.covering_fullscreen_window(output)?;
         let output_geometry = self.space.output_geometry(output)?;
         let mut space = Space::default();
         space.map_output(output, output_geometry.loc);
