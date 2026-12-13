@@ -6,13 +6,12 @@ fn args(values: &[&str]) -> Vec<OsString> {
 }
 
 #[test]
-fn the_session_can_start_lunox_normally_in_safe_mode_or_in_minimal_mode() {
+fn the_session_can_start_lunox_normally_or_in_safe_mode() {
     let normal = parse_launch_options(args(&["--command", "lushell"]));
     assert_eq!(normal.safe_mode, SafeMode::Off);
     assert_eq!(normal.rest, args(&["--command", "lushell"]));
 
     assert_eq!(parse_launch_options(args(&["--safe-mode"])).safe_mode, SafeMode::Safe);
-    assert_eq!(parse_launch_options(args(&["--safe-mode=minimal"])).safe_mode, SafeMode::Minimal);
     assert!(parse_launch_options(args(&["--version"])).show_version);
 }
 

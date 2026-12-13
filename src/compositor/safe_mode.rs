@@ -10,7 +10,6 @@ pub enum SafeMode {
     #[default]
     Off,
     Safe,
-    Minimal,
 }
 
 impl SafeMode {
@@ -38,7 +37,6 @@ pub fn parse_launch_options(args: impl IntoIterator<Item = OsString>) -> LaunchO
     while let Some(arg) = args.peek() {
         match arg.to_str() {
             Some("--safe-mode") => options.safe_mode = SafeMode::Safe,
-            Some("--safe-mode=minimal") => options.safe_mode = SafeMode::Minimal,
             Some("--version") => options.show_version = true,
             Some("--hold-socket") => {
                 options.hold_socket = true;

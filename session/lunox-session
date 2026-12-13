@@ -122,16 +122,12 @@ handle_exit() {
                 fi
             fi
             ;;
-        safe | minimal)
+        safe)
             if [ "$crashes" -ge "$log_out_after" ]; then
                 return 1
             fi
-            if [ "$mode" = safe ]; then
-                mode=minimal
-            else
-                delay="$backoff"
-                backoff=$(( backoff * 2 > 60 ? 60 : backoff * 2 ))
-            fi
+            delay="$backoff"
+            backoff=$(( backoff * 2 > 60 ? 60 : backoff * 2 ))
             ;;
     esac
     return 0
@@ -145,10 +141,9 @@ save_state() {
 compositor_command() {
     case "$mode" in
         normal) command_line=("$compositor" --command "$shell") ;;
-        safe) command_line=("$compositor" --safe-mode) ;;
-        *) command_line=("$compositor" --safe-mode=minimal) ;;
+        *) command_line=("$compositor" --safe-mode) ;;
     esac
-    if [ -n "$software" ] || [ "$mode" = minimal ]; then
+    if [ -n "$software" ]; then
         command_line=(env LIBGL_ALWAYS_SOFTWARE=1 "${command_line[@]}")
     fi
 }
