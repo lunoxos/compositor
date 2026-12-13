@@ -114,6 +114,35 @@ pub fn adopt_held_socket() -> Option<(String, UnixListener)> {
     Some((name, listener))
 }
 
+pub fn session_socket() -> Option<(String, UnixListener)> {
+    adopt_held_socket()
+        .or_else(crate::compositor::systemd::take_stored_socket)
+        .or_else(hold_socket_in_systemd)
+}
+
+fn hold_socket_in_systemd() -> Option<(String, UnixListener)> {
+    if !crate::compositor::systemd::is_service() {
+        return None;
+    }
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty())?;
+    let held = match hold_free_socket(Path::new(&runtime_dir)) {
+        Ok(held) => held,
+        Err(error) => {
+            tracing::warn!(%error, "could not create a Wayland socket for systemd to keep");
+            return None;
+        }
+    };
+    if !crate::compositor::systemd::store_socket(&held.name, &held.listener, &held.lock) {
+        tracing::warn!("systemd keeps no copy of the Wayland socket; apps will not survive restarts");
+    }
+    if let Err(error) = held.listener.set_nonblocking(true) {
+        tracing::warn!(%error, "cannot use the new Wayland socket");
+        return None;
+    }
+    let _ = held.lock.into_raw_fd();
+    Some((held.name, held.listener))
+}
+
 #[cfg(test)]
 #[path = "../../tests/socket_handoff.rs"]
 mod tests;

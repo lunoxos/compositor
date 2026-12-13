@@ -1,0 +1,16 @@
+[Unit]
+Description=Lunox compositor
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=@BINDIR@/lunox-session --run
+ExecStopPost=@BINDIR@/lunox-session --after-exit
+Restart=on-failure
+RestartSec=0
+WatchdogSec=20
+TimeoutStopSec=120
+KillMode=process
+FileDescriptorStoreMax=2
+Slice=session.slice

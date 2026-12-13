@@ -26,6 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     init_logging();
     compositor::safe_mode::install_panic_report();
+    compositor::systemd::adopt_service_environment();
     let safe_mode = launch.safe_mode;
 
     let backend = select_backend()?;
@@ -97,6 +98,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     compositor::watchdog::start(&event_loop.handle())?;
+    compositor::systemd::notify("READY=1");
     event_loop.run(None, &mut state, |state| {
         state.sync_x11_window_positions();
         state.restore_clipboard_if_orphaned();

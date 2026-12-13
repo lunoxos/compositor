@@ -14,14 +14,24 @@ command -v "$compositor" >/dev/null || compositor=lucompositor
 command -v "$shell" >/dev/null || shell=lushell
 
 export QT_WAYLAND_RECONNECT=1
-if [ -z "$LUNOX_WAYLAND_SOCKET_FD" ]; then
-    exec "$compositor" --hold-socket "$0" "$@"
-fi
 
 runtime="${XDG_RUNTIME_DIR:-/tmp}/lunox"
 mkdir -p "$runtime"
 report="$runtime/crash-report.txt"
+supervisor_state="$runtime/supervisor-state"
+session_environment="$runtime/session-environment"
+service=lunox-compositor.service
 restart_code=75
+
+mode=normal
+crashes=0
+backoff=5
+pid=
+started=
+crash_status=
+healthy_seconds=60
+safe_after=3
+log_out_after=5
 
 clean_leftovers() {
     rm -rf "${XDG_RUNTIME_DIR:-/tmp}"/lucompositor-schemas-* \
@@ -60,34 +70,25 @@ write_report() {
     } >> "$report" 2>&1
 }
 
-mode=normal
-crashes=0
-backoff=5
-healthy_seconds=60
-safe_after=3
-log_out_after=5
-: > "$report"
-while true; do
-    started="$(date +%s)"
-    rm -f "$runtime/panic.txt"
-    case "$mode" in
-        normal) "$compositor" --command "$shell" & ;;
-        safe) "$compositor" --safe-mode & ;;
-        minimal) "$compositor" --safe-mode=minimal & ;;
-    esac
-    pid=$!
-    wait "$pid"
-    status=$?
-    ran=$(( $(date +%s) - started ))
+export_crash() {
+    if [ -n "$crash_status" ]; then
+        export LUNOX_CRASH_STATUS="$crash_status"
+        export LUNOX_CRASH_REPORT="$report"
+        export LUNOX_CRASH_COUNT="$crashes"
+    fi
+}
 
+handle_exit() {
+    local status="$1" ran="$2"
+    delay=0
     if [ "$status" -eq 0 ]; then
-        exit 0
+        return 1
     fi
     if [ "$status" -eq "$restart_code" ]; then
         clean_leftovers
         mode=normal
         backoff=5
-        continue
+        return 0
     fi
 
     if [ "$mode" = normal ] && [ "$ran" -ge "$healthy_seconds" ]; then
@@ -95,29 +96,138 @@ while true; do
         : > "$report"
     fi
     crashes=$(( crashes + 1 ))
+    crash_status="$status"
     write_report "$pid" "$status" "$mode" "$started"
-    export LUNOX_CRASH_STATUS="$status"
-    export LUNOX_CRASH_REPORT="$report"
-    export LUNOX_CRASH_COUNT="$crashes"
+    export_crash
 
     case "$mode" in
         normal)
             if [ "$crashes" -ge "$safe_after" ]; then
                 mode=safe
             else
-                sleep 1
+                delay=1
             fi
             ;;
         safe | minimal)
             if [ "$crashes" -ge "$log_out_after" ]; then
-                exit 0
+                return 1
             fi
             if [ "$mode" = safe ]; then
                 mode=minimal
             else
-                sleep "$backoff"
+                delay="$backoff"
                 backoff=$(( backoff * 2 > 60 ? 60 : backoff * 2 ))
             fi
             ;;
     esac
-done
+    return 0
+}
+
+save_state() {
+    printf 'mode=%q crashes=%q backoff=%q pid=%q started=%q crash_status=%q\n' \
+        "$mode" "$crashes" "$backoff" "$pid" "$started" "$crash_status" > "$supervisor_state"
+}
+
+compositor_command() {
+    case "$mode" in
+        normal) command_line=("$compositor" --command "$shell") ;;
+        safe) command_line=("$compositor" --safe-mode) ;;
+        *) command_line=("$compositor" --safe-mode=minimal) ;;
+    esac
+}
+
+run_compositor_in_service() {
+    [ -r "$supervisor_state" ] && . "$supervisor_state"
+    export_crash
+    pid=$$
+    started="$(date +%s)"
+    save_state
+    rm -f "$runtime/panic.txt"
+    compositor_command
+    exec "${command_line[@]}"
+}
+
+after_service_exit() {
+    [ -r "$supervisor_state" ] && . "$supervisor_state"
+    if [ "$SERVICE_RESULT" = success ]; then
+        exit 0
+    fi
+    local status
+    case "$EXIT_CODE" in
+        exited) status="$EXIT_STATUS" ;;
+        killed | dumped) status=$(( 128 + $(kill -l "$EXIT_STATUS" 2>/dev/null || echo 0) )) ;;
+        *) status=1 ;;
+    esac
+    local ran=$(( $(date +%s) - ${started:-0} ))
+    if ! handle_exit "$status" "$ran"; then
+        save_state
+        systemctl --user --no-block stop "$service"
+        exit 0
+    fi
+    save_state
+    sleep "$delay"
+}
+
+stop_service() {
+    systemctl --user stop "$service" 2>/dev/null
+    systemctl --user kill "$service" 2>/dev/null
+    systemctl --user stop lunox-session.target 2>/dev/null
+}
+
+lead_service_session() {
+    : > "$report"
+    save_state
+    export -p | grep -Ev '^declare -x (SHLVL|PWD|OLDPWD|_|INVOCATION_ID|JOURNAL_STREAM|SYSTEMD_EXEC_PID|MANAGERPID|MAINPID|NOTIFY_SOCKET|WATCHDOG_[A-Z]+|LISTEN_[A-Z]+|MEMORY_PRESSURE_[A-Z]+)(=|$)' \
+        > "$session_environment"
+    systemctl --user reset-failed "$service" 2>/dev/null
+    trap 'stop_service; exit 0' HUP INT TERM
+    systemctl --user start "$service"
+    local state was_active=
+    while state="$(systemctl --user show -P ActiveState "$service" 2>/dev/null)" \
+        && [ -n "$state" ] && [ "$state" != inactive ] && [ "$state" != failed ]; do
+        [ "$state" = active ] && was_active=1
+        sleep 2 &
+        wait $!
+    done
+    stop_service
+    trap - HUP INT TERM
+    [ -n "$was_active" ]
+}
+
+supervise_in_this_process() {
+    : > "$report"
+    while true; do
+        started="$(date +%s)"
+        rm -f "$runtime/panic.txt"
+        compositor_command
+        "${command_line[@]}" &
+        pid=$!
+        wait "$pid"
+        status=$?
+        ran=$(( $(date +%s) - started ))
+        handle_exit "$status" "$ran" || exit 0
+        sleep "$delay"
+    done
+}
+
+case "$1" in
+    --run)
+        [ -r "$session_environment" ] && . "$session_environment"
+        run_compositor_in_service
+        ;;
+    --after-exit)
+        after_service_exit
+        exit 0
+        ;;
+esac
+
+if [ -n "$LUNOX_WAYLAND_SOCKET_FD" ]; then
+    supervise_in_this_process
+fi
+if [ "${LUNOX_SYSTEMD_SERVICE:-1}" != 0 ] \
+    && [ "$(systemctl --user show -P LoadState "$service" 2>/dev/null)" = loaded ]; then
+    lead_service_session && exit 0
+    echo "lunox-session: $service never came up; supervising the compositor without systemd" >&2
+    export LUNOX_SYSTEMD_SERVICE=0
+fi
+exec "$compositor" --hold-socket "$0" "$@"

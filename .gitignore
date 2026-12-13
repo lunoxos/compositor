@@ -18,3 +18,5 @@ Thumbs.db
 
 # Fedora/VM test artifacts you may generate locally
 *.log
+
+docs/

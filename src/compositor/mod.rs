@@ -6,6 +6,7 @@ pub mod spawn;
 mod settings_sync;
 pub mod state;
 pub mod switcher;
+pub mod systemd;
 pub mod watchdog;
 #[cfg(test)]
 pub(crate) mod test_support;

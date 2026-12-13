@@ -209,20 +209,27 @@ impl Lucompositor {
                 return;
             }
         };
-        let session_path = connection
-            .call_sync(
-                Some(LOGIND),
-                MANAGER_PATH,
-                MANAGER,
-                "GetSessionByPID",
-                Some(&(std::process::id(),).to_variant()),
-                None,
-                gio::DBusCallFlags::NONE,
-                CALL_TIMEOUT_MS,
-                None::<&gio::Cancellable>,
-            )
+        let lookup = |method: &str, parameters: glib::Variant| {
+            connection
+                .call_sync(
+                    Some(LOGIND),
+                    MANAGER_PATH,
+                    MANAGER,
+                    method,
+                    Some(&parameters),
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    CALL_TIMEOUT_MS,
+                    None::<&gio::Cancellable>,
+                )
+                .ok()
+                .and_then(|reply| reply.child_value(0).str().map(str::to_string))
+        };
+        let session_path = std::env::var("XDG_SESSION_ID")
             .ok()
-            .and_then(|reply| reply.child_value(0).str().map(str::to_string));
+            .filter(|id| !id.is_empty())
+            .and_then(|id| lookup("GetSession", (id,).to_variant()))
+            .or_else(|| lookup("GetSessionByPID", (std::process::id(),).to_variant()));
         let Some(session_path) = session_path else {
             tracing::warn!("Lunox is not inside a logind session; logind features are off");
             return;

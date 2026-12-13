@@ -49,6 +49,8 @@ install:
 	chmod 644 '$(DESTDIR)$(SESSION_DIR)/lunox.desktop'
 	install -Dm644 session/lunox-portals.conf '$(DESTDIR)$(PORTAL_DIR)/lunox-portals.conf'
 	install -Dm644 session/lunox-session.target '$(DESTDIR)$(SYSTEMD_USER_DIR)/lunox-session.target'
+	sed -e 's|@BINDIR@|$(BINDIR)|g' session/lunox-compositor.service.in > '$(DESTDIR)$(SYSTEMD_USER_DIR)/lunox-compositor.service'
+	chmod 644 '$(DESTDIR)$(SYSTEMD_USER_DIR)/lunox-compositor.service'
 	install -d '$(DESTDIR)$(SCHEMA_DIR)'
 	install -m644 $(SCHEMA_FILES) '$(DESTDIR)$(SCHEMA_DIR)/'
 	@if [ -z '$(DESTDIR)' ]; then glib-compile-schemas '$(SCHEMA_DIR)'; fi
@@ -68,7 +70,7 @@ uninstall:
 	rm -f '$(DESTDIR)$(BINDIR)/lucompositor' '$(DESTDIR)$(BINDIR)/lushell' '$(DESTDIR)$(BINDIR)/lunox-frames' '$(DESTDIR)$(BINDIR)/lunox-session'
 	rm -f '$(DESTDIR)$(SESSION_DIR)/lunox.desktop'
 	rm -f '$(DESTDIR)$(PORTAL_DIR)/lunox-portals.conf'
-	rm -f '$(DESTDIR)$(SYSTEMD_USER_DIR)/lunox-session.target'
+	rm -f '$(DESTDIR)$(SYSTEMD_USER_DIR)/lunox-session.target' '$(DESTDIR)$(SYSTEMD_USER_DIR)/lunox-compositor.service'
 	for schema in $(notdir $(SCHEMA_FILES)); do rm -f '$(DESTDIR)$(SCHEMA_DIR)/'"$$schema"; done
 	@if [ -z '$(DESTDIR)' ]; then glib-compile-schemas '$(SCHEMA_DIR)'; fi
 

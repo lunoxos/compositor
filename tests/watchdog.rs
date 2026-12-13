@@ -1,4 +1,4 @@
-use super::{stall_limit, stalled};
+use super::{blocked_for, stall_limit, stalled};
 use std::time::Duration;
 
 #[test]
@@ -20,4 +20,17 @@ fn the_stall_limit_can_be_tuned_or_switched_off() {
     assert_eq!(stall_limit(Some("30")), Some(Duration::from_secs(30)));
     assert_eq!(stall_limit(Some("0")), None);
     assert_eq!(stall_limit(Some("soon")), Some(Duration::from_secs(10)));
+}
+
+#[test]
+fn a_heartbeat_on_time_is_not_reported_as_a_block() {
+    assert_eq!(blocked_for(Duration::from_secs(5), Duration::from_millis(6_400)), None);
+}
+
+#[test]
+fn a_late_heartbeat_reports_how_long_the_loop_was_blocked() {
+    assert_eq!(
+        blocked_for(Duration::from_secs(5), Duration::from_millis(8_500)),
+        Some(Duration::from_millis(2_500))
+    );
 }

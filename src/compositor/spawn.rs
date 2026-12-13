@@ -130,7 +130,10 @@ impl Lucompositor {
             crate::compositor::socket_handoff::SOCKET_FD_ENV,
             crate::compositor::socket_handoff::LOCK_FD_ENV,
             crate::compositor::socket_handoff::DISPLAY_ENV,
-        ] {
+        ]
+        .into_iter()
+        .chain(crate::compositor::systemd::SERVICE_ENVIRONMENT.iter().copied())
+        {
             command.env_remove(variable);
         }
         command.stdin(Stdio::null());

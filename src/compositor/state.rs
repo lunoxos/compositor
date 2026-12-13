@@ -486,7 +486,7 @@ impl Lucompositor {
         event_loop: &mut EventLoop<'static, Self>,
     ) -> Result<OsString, Box<dyn std::error::Error>> {
         let loop_handle = event_loop.handle();
-        if let Some((name, listener)) = crate::compositor::socket_handoff::adopt_held_socket() {
+        if let Some((name, listener)) = crate::compositor::socket_handoff::session_socket() {
             tracing::info!(socket = %name, "using the Wayland socket held by the session; apps that reconnect survive restarts");
             loop_handle.insert_source(
                 smithay::reexports::calloop::generic::Generic::new(
