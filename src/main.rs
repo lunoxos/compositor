@@ -43,6 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     state.safe_mode = safe_mode;
     switcher::install(&mut state)?;
+    state.install_osd();
 
     let (settings_ping, settings_changed) = make_ping()?;
     event_loop

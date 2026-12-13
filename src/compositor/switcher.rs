@@ -446,7 +446,7 @@ impl Lucompositor {
         self.send_switcher_message(&payload);
     }
 
-    fn send_switcher_message(&mut self, message: &str) {
+    pub(crate) fn send_switcher_message(&mut self, message: &str) {
         let Some(client) = self.switcher.client.as_mut() else {
             return;
         };

@@ -312,7 +312,18 @@ impl Lucompositor {
             Action::BrightnessDown => Some(-BRIGHTNESS_STEP_PERCENT),
             _ => None,
         };
-        if delta.is_some_and(|delta| self.adjust_brightness(delta)) {
+        if let Some(delta) = delta {
+            match self.adjust_brightness(delta) {
+                Some(percent) => self.show_osd(crate::compositor::osd::OsdLevel {
+                    kind: crate::compositor::osd::OsdKind::Brightness,
+                    percent,
+                    muted: false,
+                }),
+                None => self.change_brightness_with_command(action),
+            }
+            return;
+        }
+        if self.change_volume_with_osd(action) {
             return;
         }
         if let Some(programs) = action.hardware_commands() {

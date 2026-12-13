@@ -75,7 +75,7 @@ fn read_number(path: &Path) -> Option<u32> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
-fn backlight_device() -> Option<(String, u32, u32)> {
+pub(crate) fn backlight_device() -> Option<(String, u32, u32)> {
     let devices: Vec<(String, String)> = std::fs::read_dir(BACKLIGHT_DIR)
         .ok()?
         .filter_map(Result::ok)
@@ -330,20 +330,16 @@ impl Lucompositor {
         }
     }
 
-    pub(crate) fn adjust_brightness(&mut self, delta_percent: i64) -> bool {
-        let Some(logind) = self.logind.as_ref() else {
-            return false;
-        };
-        let Some((name, current, max)) = backlight_device() else {
-            return false;
-        };
+    pub(crate) fn adjust_brightness(&mut self, delta_percent: i64) -> Option<u32> {
+        let logind = self.logind.as_ref()?;
+        let (name, current, max) = backlight_device()?;
         let value = next_brightness(current, max, delta_percent);
         let path = logind.session_path.clone();
         match logind.call(&path, SESSION, "SetBrightness", ("backlight", name.as_str(), value).to_variant()) {
-            Ok(_) => true,
+            Ok(_) => Some(crate::compositor::osd::brightness_percent(value, max)),
             Err(error) => {
                 tracing::debug!(%error, "logind could not set the brightness");
-                false
+                None
             }
         }
     }
