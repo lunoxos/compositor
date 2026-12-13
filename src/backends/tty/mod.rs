@@ -69,6 +69,8 @@ struct TtyOutput {
     failing_since: Option<Instant>,
     content_type: Option<content_type::ContentTypeProperty>,
     content_type_sent: Option<u64>,
+    render_times: std::collections::VecDeque<Duration>,
+    deferred: bool,
 }
 
 impl TtyOutput {
@@ -392,6 +394,8 @@ impl TtyRuntime {
             failing_since: None,
             content_type,
             content_type_sent: None,
+            render_times: std::collections::VecDeque::new(),
+            deferred: false,
         });
         Ok(())
     }
@@ -580,7 +584,30 @@ pub fn init_tty(
                     };
                     if let Some((crtc, output, refresh)) = finished {
                         crate::frames::release_frame_barriers(state, &output, presented_at + refresh);
-                        render_crtc(&drm_runtime, state, crtc, None);
+                        let now = Duration::from(state.monotonic_clock.now());
+                        let deferral = drm_runtime
+                            .borrow_mut()
+                            .outputs
+                            .iter_mut()
+                            .find(|entry| entry.crtc == crtc)
+                            .and_then(|entry| {
+                                let budget = frame_clock::render_budget(&entry.render_times, refresh);
+                                let delay = frame_clock::render_delay(now, presented_at, refresh, budget);
+                                (delay >= frame_clock::MIN_DEFERRAL).then(|| {
+                                    entry.deferred = true;
+                                    (delay, entry.repaint_generation)
+                                })
+                            });
+                        let handle = state.handle.clone();
+                        match deferral {
+                            Some((delay, generation)) if schedule_render(&handle, &drm_runtime, crtc, delay, generation) => {}
+                            _ => {
+                                if let Some(entry) = drm_runtime.borrow_mut().outputs.iter_mut().find(|entry| entry.crtc == crtc) {
+                                    entry.deferred = false;
+                                }
+                                render_crtc(&drm_runtime, state, crtc, None);
+                            }
+                        }
                     }
                 }
                 DrmEvent::Error(error) => {
@@ -665,6 +692,7 @@ pub fn init_tty(
                             let mut runtime = session_runtime.borrow_mut();
                             for entry in &mut runtime.outputs {
                                 entry.frame_in_flight = false;
+                                entry.deferred = false;
                             }
                             runtime.session_active = true;
                             runtime.rescan_connectors(state);
@@ -780,15 +808,16 @@ fn schedule_render(
     crtc: crtc::Handle,
     delay: Duration,
     generation: u64,
-) {
+) -> bool {
     let runtime = runtime.clone();
     let scheduled = handle.insert_source(Timer::from_duration(delay), move |_, _, state| {
         render_crtc(&runtime, state, crtc, Some(generation));
         TimeoutAction::Drop
     });
-    if let Err(error) = scheduled {
+    if let Err(error) = &scheduled {
         tracing::warn!(error = %error.error, "failed to schedule output repaint");
     }
+    scheduled.is_ok()
 }
 
 fn rebuild_renderer_or_exit(runtime_cell: &Rc<RefCell<TtyRuntime>>, state: &mut Lucompositor) {
@@ -844,8 +873,15 @@ fn render_crtc(
                 Err(error) => tracing::debug!(%error, output = %entry.output.name(), "the monitor did not take the content type yet"),
             }
         }
-        if timer_generation.is_some_and(|generation| generation != entry.repaint_generation) {
-            return;
+        match timer_generation {
+            Some(generation) => {
+                entry.deferred = false;
+                if generation != entry.repaint_generation {
+                    return;
+                }
+            }
+            None if entry.deferred => return,
+            None => {}
         }
         if entry.disabled {
             return;
@@ -876,6 +912,7 @@ fn render_crtc(
         if entry.dmabuf_feedback.is_none() && state.dmabuf_global.is_some() {
             entry.dmabuf_feedback = output_dmabuf_feedback(*drm_node, renderer, &mut entry.drm_output);
         }
+        let render_started = Instant::now();
         let (outcome, queued) = render_output_frame(
             state,
             renderer,
@@ -884,6 +921,9 @@ fn render_crtc(
             fallback_color,
             entry.dmabuf_feedback.as_ref(),
         );
+        if matches!(outcome, RepaintOutcome::Submitted) {
+            frame_clock::record_render_time(&mut entry.render_times, render_started.elapsed());
+        }
         entry.frame_in_flight = queued;
         crate::frames::capture::capture_pending_frames(state, renderer, &entry.output);
         let paced = timer_generation.is_some();
@@ -938,5 +978,6 @@ fn output_frame_interval(output: &Output) -> Duration {
 }
 
 mod content_type;
+mod frame_clock;
 mod render;
 use render::{TtyRenderElement, render_output_frame};
