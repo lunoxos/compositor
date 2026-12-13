@@ -51,7 +51,7 @@ use smithay::{
         idle_notify::IdleNotifierState,
         idle_inhibit::IdleInhibitManagerState,
         session_lock::SessionLockManagerState,
-        image_capture_source::{ImageCaptureSourceState, OutputCaptureSourceState},
+        image_capture_source::{ImageCaptureSourceState, OutputCaptureSourceState, ToplevelCaptureSourceState},
         image_copy_capture::ImageCopyCaptureState,
         xdg_activation::XdgActivationState,
         xwayland_shell::XWaylandShellState,
@@ -142,6 +142,8 @@ pub struct Lucompositor {
     pub(crate) loop_signal_stopping: bool,
     pub image_capture_source_state: ImageCaptureSourceState,
     pub output_capture_source_state: OutputCaptureSourceState,
+    pub(crate) toplevel_capture_source_state: ToplevelCaptureSourceState,
+    pub(crate) toplevel_list: crate::wayland::toplevel_list::ToplevelList,
     pub image_copy_capture_state: ImageCopyCaptureState,
     pub(crate) capture: CaptureState,
     pub(crate) gtk_frames: crate::frames::gtk_frames::GtkFrames,
@@ -288,6 +290,9 @@ impl Lucompositor {
         let image_capture_source_state = ImageCaptureSourceState::new();
         let output_capture_source_state =
             OutputCaptureSourceState::new_with_filter::<Self, _>(&dh, client_is_unsandboxed);
+        let toplevel_capture_source_state =
+            ToplevelCaptureSourceState::new_with_filter::<Self, _>(&dh, client_is_unsandboxed);
+        let toplevel_list = crate::wayland::toplevel_list::ToplevelList::new(&dh);
         let image_copy_capture_state =
             ImageCopyCaptureState::new_with_filter::<Self, _>(&dh, client_is_unsandboxed);
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
@@ -433,6 +438,8 @@ impl Lucompositor {
             loop_signal_stopping: false,
             image_capture_source_state,
             output_capture_source_state,
+            toplevel_capture_source_state,
+            toplevel_list,
             image_copy_capture_state,
             capture: CaptureState::default(),
             gtk_frames: Default::default(),

@@ -7,13 +7,16 @@ use smithay::{
             utils::draw_render_elements,
         },
     },
+    desktop::Window,
     output::{Output, WeakOutput},
-    reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm},
+    reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm, wl_surface::WlSurface},
     utils::{Buffer as BufferCoords, IsAlive, Physical, Rectangle, Size, Transform},
     wayland::{
+        compositor::with_states,
+        foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelWeakHandle},
         image_capture_source::{
             ImageCaptureSource, ImageCaptureSourceHandler, OutputCaptureSourceHandler,
-            OutputCaptureSourceState,
+            OutputCaptureSourceState, ToplevelCaptureSourceHandler, ToplevelCaptureSourceState,
         },
         image_copy_capture::{
             BufferConstraints, CaptureFailureReason, Frame, ImageCopyCaptureHandler,
@@ -28,14 +31,38 @@ use crate::{
     frames::{
         cursor::render_cursor_elements,
         frame_clear_color,
-        scene::{SceneElement, scene_elements},
+        scene::{SceneElement, scene_elements, window_capture_parts},
     },
 };
 
+enum CaptureTarget {
+    Output(Output),
+    Window(WlSurface, SessionRef),
+}
+
 pub(crate) struct PendingCapture {
-    output: Output,
+    target: CaptureTarget,
     draw_cursor: bool,
     frame: Frame,
+}
+
+#[derive(Default)]
+struct ContentGeneration(std::cell::Cell<u64>);
+
+#[derive(Default)]
+struct ServedGeneration(std::cell::Cell<Option<u64>>);
+
+fn content_generation(surface: &WlSurface) -> u64 {
+    with_states(surface, |states| {
+        states
+            .data_map
+            .get::<ContentGeneration>()
+            .map_or(0, |generation| generation.0.get())
+    })
+}
+
+pub fn has_new_content(served: Option<u64>, current: u64) -> bool {
+    served != Some(current)
 }
 
 #[derive(Default)]
@@ -78,7 +105,29 @@ fn source_output(source: &ImageCaptureSource) -> Option<Output> {
     source.user_data().get::<WeakOutput>()?.upgrade()
 }
 
+fn source_toplevel(source: &ImageCaptureSource) -> Option<ForeignToplevelHandle> {
+    source.user_data().get::<ForeignToplevelWeakHandle>()?.upgrade()
+}
+
+fn window_constraints(size: Size<i32, Physical>) -> BufferConstraints {
+    BufferConstraints {
+        size: Size::<i32, BufferCoords>::from((size.w.max(1), size.h.max(1))),
+        shm: vec![wl_shm::Format::Argb8888, wl_shm::Format::Xrgb8888],
+        dma: None,
+    }
+}
+
 impl ImageCaptureSourceHandler for Lucompositor {}
+
+impl ToplevelCaptureSourceHandler for Lucompositor {
+    fn toplevel_capture_source_state(&mut self) -> &mut ToplevelCaptureSourceState {
+        &mut self.toplevel_capture_source_state
+    }
+
+    fn toplevel_source_created(&mut self, source: ImageCaptureSource, toplevel: ForeignToplevelHandle) {
+        source.user_data().insert_if_missing_threadsafe(|| toplevel.downgrade());
+    }
+}
 
 impl OutputCaptureSourceHandler for Lucompositor {
     fn output_capture_source_state(&mut self) -> &mut OutputCaptureSourceState {
@@ -96,7 +145,12 @@ impl ImageCopyCaptureHandler for Lucompositor {
     }
 
     fn capture_constraints(&mut self, source: &ImageCaptureSource) -> Option<BufferConstraints> {
-        output_constraints(&source_output(source)?)
+        if let Some(output) = source_output(source) {
+            return output_constraints(&output);
+        }
+        let surface = self.toplevel_list.surface_of(&source_toplevel(source)?)?;
+        let (_, scale) = self.capturable_window(&surface)?;
+        Some(window_constraints(self.window_capture_size(&surface, scale)?))
     }
 
     fn new_session(&mut self, session: Session) {
@@ -105,15 +159,24 @@ impl ImageCopyCaptureHandler for Lucompositor {
     }
 
     fn frame(&mut self, session: &SessionRef, frame: Frame) {
-        let Some(output) = source_output(&session.source()) else {
+        let source = session.source();
+        let target = if let Some(output) = source_output(&source) {
+            CaptureTarget::Output(output)
+        } else if let Some(surface) = source_toplevel(&source).and_then(|toplevel| self.toplevel_list.surface_of(&toplevel)) {
+            CaptureTarget::Window(surface, session.clone())
+        } else {
             frame.fail(CaptureFailureReason::Stopped);
             return;
         };
+        let wake = matches!(target, CaptureTarget::Window(..));
         self.capture.pending.push(PendingCapture {
-            output,
+            target,
             draw_cursor: session.draw_cursor(),
             frame,
         });
+        if wake && let Some(ping) = self.redraw_ping.as_ref() {
+            ping.ping();
+        }
     }
 
     fn session_destroyed(&mut self, session: SessionRef) {
@@ -122,6 +185,33 @@ impl ImageCopyCaptureHandler for Lucompositor {
 }
 
 impl Lucompositor {
+    fn capturable_window(&self, surface: &WlSurface) -> Option<(Window, f64)> {
+        let window = self
+            .window_for_any_surface(surface)
+            .or_else(|| self.fullscreen_windows.get(surface).map(|fullscreen| fullscreen.window.clone()))?;
+        Some((window, self.preferred_scale_for_surface(surface)))
+    }
+
+    fn window_capture_size(&self, surface: &WlSurface, scale: f64) -> Option<Size<i32, Physical>> {
+        let (window, _) = self.capturable_window(surface)?;
+        Some(window.geometry().size.to_physical_precise_round(scale))
+    }
+
+    pub(crate) fn note_window_content(&mut self, root: &WlSurface) {
+        with_states(root, |states| {
+            let generation = states.data_map.get_or_insert(ContentGeneration::default);
+            generation.0.set(generation.0.get().wrapping_add(1));
+        });
+        let waiting = self
+            .capture
+            .pending
+            .iter()
+            .any(|capture| matches!(&capture.target, CaptureTarget::Window(surface, _) if surface == root));
+        if waiting && let Some(ping) = self.redraw_ping.as_ref() {
+            ping.ping();
+        }
+    }
+
     pub(crate) fn resize_capture_sessions(&mut self, output: &Output) {
         let Some(constraints) = output_constraints(output) else {
             return;
@@ -138,21 +228,81 @@ pub fn capture_pending_frames(state: &mut Lucompositor, renderer: &mut GlesRende
     if state.capture.pending.is_empty() {
         return;
     }
-    let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut state.capture.pending)
-        .into_iter()
-        .partition(|capture| &capture.output == output);
-    state.capture.pending = waiting;
-    for capture in ready {
-        match render_capture(state, renderer, output, capture.draw_cursor, &capture.frame.buffer()) {
-            Ok(()) => capture
-                .frame
-                .success(Transform::Normal, None, state.start_time.elapsed()),
-            Err(reason) => {
-                tracing::debug!(%reason, output = %output.name(), "screen capture failed");
-                capture.frame.fail(CaptureFailureReason::Unknown);
+    let mut waiting = Vec::new();
+    for capture in std::mem::take(&mut state.capture.pending) {
+        let PendingCapture {
+            target,
+            draw_cursor,
+            frame,
+        } = capture;
+        match target {
+            CaptureTarget::Output(target) if &target == output => {
+                match render_capture(state, renderer, output, draw_cursor, &frame.buffer()) {
+                    Ok(()) => frame.success(Transform::Normal, None, state.start_time.elapsed()),
+                    Err(reason) => {
+                        tracing::debug!(%reason, output = %output.name(), "screen capture failed");
+                        frame.fail(CaptureFailureReason::Unknown);
+                    }
+                }
+            }
+            CaptureTarget::Output(target) => waiting.push(PendingCapture {
+                target: CaptureTarget::Output(target),
+                draw_cursor,
+                frame,
+            }),
+            CaptureTarget::Window(surface, session) => {
+                if let Some(frame) = capture_window(state, renderer, &surface, &session, frame) {
+                    waiting.push(PendingCapture {
+                        target: CaptureTarget::Window(surface, session),
+                        draw_cursor,
+                        frame,
+                    });
+                }
             }
         }
     }
+    state.capture.pending.extend(waiting);
+}
+
+fn capture_window(
+    state: &mut Lucompositor,
+    renderer: &mut GlesRenderer,
+    surface: &WlSurface,
+    session: &SessionRef,
+    frame: Frame,
+) -> Option<Frame> {
+    let Some((window, scale)) = state.capturable_window(surface) else {
+        frame.fail(CaptureFailureReason::Stopped);
+        return None;
+    };
+    let served = session.user_data().get_or_insert(ServedGeneration::default);
+    let current = content_generation(surface);
+    if !has_new_content(served.0.get(), current) {
+        return Some(frame);
+    }
+    let size = window.geometry().size.to_physical_precise_round(scale);
+    let constraints = window_constraints(size);
+    if session.current_constraints().map(|current| current.size) != Some(constraints.size) {
+        session.update_constraints(constraints);
+        frame.fail(CaptureFailureReason::BufferConstraints);
+        return None;
+    }
+    let elements: Vec<SceneElement> = window_capture_parts(&window, renderer, scale)
+        .into_iter()
+        .map(SceneElement::Window)
+        .collect();
+    let size = Size::<i32, Physical>::from((size.w.max(1), size.h.max(1)));
+    match draw_into_shm(renderer, size, scale, [0.0, 0.0, 0.0, 0.0], &elements, &frame.buffer()) {
+        Ok(()) => {
+            served.0.set(Some(current));
+            frame.success(Transform::Normal, None, state.start_time.elapsed());
+        }
+        Err(reason) => {
+            tracing::debug!(%reason, "window capture failed");
+            frame.fail(CaptureFailureReason::Unknown);
+        }
+    }
+    None
 }
 
 fn render_capture(
@@ -188,7 +338,17 @@ fn render_capture(
         scene_elements(state, renderer, output, fullscreen_space.as_ref())
             .ok_or("could not collect the scene")?,
     );
+    draw_into_shm(renderer, size, scale, clear_color, &elements, buffer)
+}
 
+fn draw_into_shm(
+    renderer: &mut GlesRenderer,
+    size: Size<i32, Physical>,
+    scale: f64,
+    clear_color: [f32; 4],
+    elements: &[SceneElement],
+    buffer: &WlBuffer,
+) -> Result<(), String> {
     let buffer_size = Size::<i32, BufferCoords>::from((size.w, size.h));
     let mut texture: GlesTexture = renderer
         .create_buffer(Fourcc::Abgr8888, buffer_size)
@@ -201,7 +361,7 @@ fn render_capture(
                 .render(&mut target, size, Transform::Normal)
                 .map_err(|error| format!("{error:?}"))?;
             frame.clear(clear_color.into(), &full).map_err(|error| format!("{error:?}"))?;
-            draw_render_elements::<GlesRenderer, _, _>(&mut frame, scale, &elements, &full)
+            draw_render_elements::<GlesRenderer, _, _>(&mut frame, scale, elements, &full)
                 .map_err(|error| format!("{error:?}"))?;
             let sync = frame.finish().map_err(|error| format!("{error:?}"))?;
             let _ = sync.wait();

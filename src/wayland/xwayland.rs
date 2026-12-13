@@ -118,6 +118,7 @@ impl XWaylandShellHandler for Lucompositor {
             .entry(wl_surface.clone())
             .or_insert(self.active_workspace);
         self.record_window_mru(&wl_surface);
+        self.toplevel_list.add(&wl_surface, &window.title(), &window.class());
         self.foreign_toplevel_state.new_toplevel::<Self>(
             wl_surface.clone(),
             window.title(),
@@ -285,6 +286,7 @@ impl XwmHandler for Lucompositor {
             return;
         }
         if let Some(surface) = self.x11_managed_surface(&window) {
+            self.toplevel_list.update(&surface, &window.title(), &window.class());
             self.foreign_toplevel_state
                 .update_metadata(&surface, window.title(), window.class());
             self.switcher_refresh_titles();

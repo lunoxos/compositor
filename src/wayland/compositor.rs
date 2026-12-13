@@ -128,6 +128,7 @@ impl CompositorHandler for Lucompositor {
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
+            self.note_window_content(&root);
             let prev_size = self
                 .window_for_surface(&root)
                 .map(|window| window.geometry().size);

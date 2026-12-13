@@ -40,6 +40,7 @@ impl XdgShellHandler for Lucompositor {
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let (title, app_id) = toplevel_metadata(surface.wl_surface()).unwrap_or_default();
+        self.toplevel_list.add(surface.wl_surface(), &title, &app_id);
         self.foreign_toplevel_state
             .new_toplevel::<Self>(surface.wl_surface().clone(), title, app_id);
 

@@ -1,4 +1,11 @@
-use super::copy_rgba_into_shm;
+use super::{copy_rgba_into_shm, has_new_content};
+
+#[test]
+fn a_window_capture_waits_for_the_app_to_draw_something_new() {
+    assert!(has_new_content(None, 0));
+    assert!(!has_new_content(Some(4), 4));
+    assert!(has_new_content(Some(4), 5));
+}
 
 #[test]
 fn screenshots_store_pixels_in_the_byte_order_screenshot_tools_expect() {

@@ -488,6 +488,7 @@ impl Lucompositor {
         self.window_mru.retain(|surface| surface != wl_surface);
         self.switcher_remove_surface(wl_surface);
         self.foreign_toplevel_state.remove_toplevel(wl_surface);
+        self.toplevel_list.remove(wl_surface);
 
         if was_active_window {
             if let Some(parent_surface) = parent_surface

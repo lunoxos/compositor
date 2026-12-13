@@ -161,6 +161,13 @@ fn app_owes_a_new_size(window: &Window) -> bool {
     })
 }
 
+pub fn button_center(panel_origin: Point<i32, Logical>, button: Rectangle<i32, Logical>) -> Point<f64, Logical> {
+    Point::from((
+        (panel_origin.x + button.loc.x) as f64 + button.size.w as f64 / 2.0,
+        (panel_origin.y + button.loc.y) as f64 + button.size.h as f64 / 2.0,
+    ))
+}
+
 pub fn taskbar_target(output: Rectangle<i32, Logical>) -> Point<f64, Logical> {
     Point::from((
         output.loc.x as f64 + output.size.w as f64 / 2.0,
@@ -169,6 +176,20 @@ pub fn taskbar_target(output: Rectangle<i32, Logical>) -> Point<f64, Logical> {
 }
 
 impl Lucompositor {
+    fn minimize_target(&self, window: &Window, output: Rectangle<i32, Logical>) -> Point<f64, Logical> {
+        managed_surface(window)
+            .and_then(|surface| crate::wayland::foreign_toplevel::minimize_rectangle(&surface))
+            .and_then(|(panel, rectangle)| {
+                self.space.outputs().find_map(|candidate| {
+                    let map = smithay::desktop::layer_map_for_output(candidate);
+                    let layer = map.layer_for_surface(&panel, smithay::desktop::WindowSurfaceType::TOPLEVEL)?;
+                    let panel_origin = self.space.output_geometry(candidate)?.loc + map.layer_geometry(layer)?.loc;
+                    Some(button_center(panel_origin, rectangle))
+                })
+            })
+            .unwrap_or_else(|| taskbar_target(output))
+    }
+
     pub(crate) fn visual_frame(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         let geometry = self.space.element_geometry(window)?;
         let fullscreen = managed_surface(window).is_some_and(|surface| self.fullscreen_windows.contains_key(&surface));
@@ -247,7 +268,7 @@ impl Lucompositor {
         self.animations.departing.push(Departing {
             running: Running::new(
                 Effect::Minimize {
-                    target: taskbar_target(output),
+                    target: self.minimize_target(window, output),
                 },
                 Instant::now(),
                 animation.speed,
@@ -280,7 +301,7 @@ impl Lucompositor {
             surface.clone(),
             Running::new(
                 Effect::Unminimize {
-                    source: taskbar_target(output),
+                    source: self.minimize_target(&window, output),
                 },
                 Instant::now(),
                 animation.speed,

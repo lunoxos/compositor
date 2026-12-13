@@ -180,6 +180,12 @@ fn window_parts(
     }
 }
 
+pub(crate) fn window_capture_parts(window: &Window, renderer: &mut GlesRenderer, scale: f64) -> Vec<WindowPart> {
+    let scale = Scale::from(scale);
+    let location = (Point::<i32, Logical>::from((0, 0)) - window.geometry().loc).to_physical_precise_round(scale);
+    window_parts(window, renderer, location, scale, 1.0, true, &|_: &WlSurface| 1.0f32)
+}
+
 fn decoration_parts(
     renderer: &mut GlesRenderer,
     pieces: &[DecorationPiece],

@@ -107,6 +107,17 @@ impl<D: ForeignToplevelManagementHandler> Dispatch2<ZwlrForeignToplevelHandleV1,
             zwlr_foreign_toplevel_handle_v1::Request::Close => {
                 state.close_toplevel(&surface);
             }
+            zwlr_foreign_toplevel_handle_v1::Request::SetRectangle {
+                surface: panel,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let rectangle = (width > 0 && height > 0)
+                    .then(|| smithay::utils::Rectangle::new((x, y).into(), (width, height).into()));
+                super::set_minimize_rectangle(&surface, rectangle.map(|rectangle| (panel, rectangle)));
+            }
             _ => {}
         }
     }

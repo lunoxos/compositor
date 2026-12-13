@@ -8,6 +8,7 @@ pub mod layer_shell;
 pub mod output_management;
 pub mod session;
 pub mod text_input;
+pub mod toplevel_list;
 pub mod workspace;
 pub mod xdg_activation;
 pub mod xwayland;

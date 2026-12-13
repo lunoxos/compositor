@@ -19,6 +19,26 @@ use smithay::{
 
 use crate::{compositor::Lucompositor, wayland::xdg_shell::toplevel_metadata};
 
+type MinimizeRectangle = (WlSurface, smithay::utils::Rectangle<i32, smithay::utils::Logical>);
+
+#[derive(Default)]
+struct MinimizeTarget(std::cell::RefCell<Option<MinimizeRectangle>>);
+
+pub(crate) fn set_minimize_rectangle(window: &WlSurface, rectangle: Option<MinimizeRectangle>) {
+    smithay::wayland::compositor::with_states(window, |states| {
+        *states.data_map.get_or_insert(MinimizeTarget::default).0.borrow_mut() = rectangle;
+    });
+}
+
+pub(crate) fn minimize_rectangle(window: &WlSurface) -> Option<MinimizeRectangle> {
+    smithay::wayland::compositor::with_states(window, |states| {
+        states
+            .data_map
+            .get::<MinimizeTarget>()
+            .and_then(|target| target.0.borrow().clone())
+    })
+}
+
 pub trait ForeignToplevelManagementHandler: 'static {
     fn foreign_toplevel_state(&mut self) -> &mut ForeignToplevelManagementState;
     fn activate_toplevel(&mut self, surface: &WlSurface);
@@ -330,6 +350,7 @@ impl Lucompositor {
         let Some((title, app_id)) = toplevel_metadata(surface) else {
             return;
         };
+        self.toplevel_list.update(surface, &title, &app_id);
         self.foreign_toplevel_state
             .update_metadata(surface, title, app_id);
     }
