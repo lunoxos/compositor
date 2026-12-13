@@ -197,8 +197,9 @@ fn a_held_down_titlebar_button_is_painted_pressed() {
 
 #[test]
 fn a_window_menu_request_says_where_to_open_on_which_screen_and_whether_maximized() {
-    assert_eq!(encode_menu(9, 640, 47, true, "QEMU Monitor"), b"MENU 9 640 47 2 12\nQEMU Monitor".to_vec());
-    assert_eq!(encode_menu(1, -20, 70000, false, "a\nb"), b"MENU 1 0 65535 0 2\nab".to_vec());
+    assert_eq!(encode_menu(9, 640, 47, true, false, "QEMU Monitor"), b"MENU 9 640 47 2 12\nQEMU Monitor".to_vec());
+    assert_eq!(encode_menu(1, -20, 70000, false, false, "a\nb"), b"MENU 1 0 65535 0 2\nab".to_vec());
+    assert_eq!(encode_menu(3, 10, 10, false, true, "M"), b"MENU 3 10 10 8 1\nM".to_vec());
 }
 
 #[test]

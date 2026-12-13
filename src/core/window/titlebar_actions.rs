@@ -68,6 +68,7 @@ impl Lucompositor {
             "minimize" => self.minimize_window(&surface),
             "toggle-maximize" => self.toggle_maximized(&surface),
             "close" => self.close_window(&surface),
+            "toggle-above" => self.toggle_always_on_top(window),
             "move" | "resize" => {
                 let Some(pointer) = self.seat.get_pointer() else {
                     return;

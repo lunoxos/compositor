@@ -621,3 +621,63 @@ impl Lucompositor {
         self.sync_foreign_activated(None);
     }
 }
+
+struct AlwaysOnTop(std::cell::Cell<bool>);
+
+pub(crate) fn is_always_on_top(surface: &WlSurface) -> bool {
+    smithay::wayland::compositor::with_states(surface, |states| {
+        states.data_map.get::<AlwaysOnTop>().is_some_and(|flag| flag.0.get())
+    })
+}
+
+fn set_always_on_top(surface: &WlSurface, on: bool) {
+    smithay::wayland::compositor::with_states(surface, |states| {
+        states
+            .data_map
+            .insert_if_missing(|| AlwaysOnTop(std::cell::Cell::new(false)));
+        if let Some(flag) = states.data_map.get::<AlwaysOnTop>() {
+            flag.0.set(on);
+        }
+    });
+}
+
+pub(crate) fn needs_restack(bottom_to_top_always_on_top: &[bool]) -> bool {
+    bottom_to_top_always_on_top
+        .iter()
+        .skip_while(|on_top| !**on_top)
+        .any(|on_top| !on_top)
+}
+
+impl Lucompositor {
+    pub(crate) fn toggle_always_on_top(&mut self, window: &Window) {
+        let Some(surface) = managed_surface(window) else {
+            return;
+        };
+        let on = !is_always_on_top(&surface);
+        set_always_on_top(&surface, on);
+        tracing::info!(app = ?Self::window_app_id(window), on, "always on top changed");
+        if on {
+            self.raise_with_attached(window);
+        }
+    }
+
+    fn stays_on_top(&self, window: &Window) -> bool {
+        let on_top = |window: &Window| managed_surface(window).is_some_and(|surface| is_always_on_top(&surface));
+        on_top(window) || (self.settings.attach_modal_dialogs() && on_top(&self.root_parent_window(window)))
+    }
+
+    pub(crate) fn keep_always_on_top_windows_above(&mut self) {
+        let stack: Vec<(Window, bool)> = self
+            .space
+            .elements()
+            .map(|window| (window.clone(), self.stays_on_top(window)))
+            .collect();
+        let flags: Vec<bool> = stack.iter().map(|(_, on_top)| *on_top).collect();
+        if !needs_restack(&flags) {
+            return;
+        }
+        for (window, _) in stack.iter().filter(|(_, on_top)| *on_top) {
+            self.raise_with_attached(window);
+        }
+    }
+}

@@ -235,19 +235,20 @@
     }
 
     #[test]
-    fn changing_display_scale_applies_to_every_monitor_at_once() {
+    fn a_monitors_own_scale_survives_a_change_of_the_fractional_scaling_setting() {
         let (_event_loop, mut state, _guard) = Lucompositor::new_for_test();
         let edp = virtual_output("eDP-1", 1920, 1080);
         let dp = virtual_output("DP-1", 2560, 1440);
         state.attach_output(&edp);
         state.attach_output(&dp);
+        state.output_scale_overrides.insert("eDP-1".to_string(), 2.0);
 
-        state.settings.set_output_scale_for_test(1.25);
+        state.settings.set_boolean_for_test("enable-fractional-scaling", false);
         state.settings.poll();
         state.sync_output_scale();
 
-        assert!((edp.current_scale().fractional_scale() - 1.25).abs() < 1e-6);
-        assert!((dp.current_scale().fractional_scale() - 1.25).abs() < 1e-6);
+        assert!((edp.current_scale().fractional_scale() - 2.0).abs() < 1e-6);
+        assert!((dp.current_scale().fractional_scale() - 1.0).abs() < 1e-6);
     }
 
     #[test]
@@ -341,7 +342,17 @@
         state.settings.set_boolean_for_test("enable-fractional-scaling", false);
         state.settings.poll();
         state.sync_output_scale();
-        state.update_fractional_scales_for_all_surfaces(1.5);
+        state.update_fractional_scales_for_all_surfaces();
         client.pump(&mut event_loop, &mut state);
         assert!(state.window_for_surface(&crate::compositor::test_support::server_surface(&state, &toplevel)).is_some());
+    }
+
+    #[test]
+    fn always_on_top_windows_are_raised_back_only_when_a_normal_window_is_above_one() {
+        use super::needs_restack;
+        assert!(!needs_restack(&[]));
+        assert!(!needs_restack(&[false, false]));
+        assert!(!needs_restack(&[false, true, true]));
+        assert!(needs_restack(&[true, false]));
+        assert!(needs_restack(&[false, true, false, true]));
     }

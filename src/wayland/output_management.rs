@@ -26,6 +26,7 @@ use crate::compositor::Lucompositor;
 const VERSION: u32 = 3;
 
 pub type ModeSetter = Box<dyn FnMut(&mut Lucompositor, &Output, Mode) -> bool>;
+pub type PowerSetter = Box<dyn FnMut(&mut Lucompositor, &Output, bool) -> bool>;
 
 pub struct OutputManagementState {
     serial: u32,
@@ -90,6 +91,7 @@ pub enum ModeChoice {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlannedOutput {
+    pub enabled: bool,
     pub mode: Option<Mode>,
     pub position: Option<Point<i32, Logical>>,
     pub transform: Option<Transform>,
@@ -127,7 +129,13 @@ pub fn match_custom_mode(modes: &[Mode], width: i32, height: i32, refresh: i32) 
 
 pub fn plan_output(modes: &[Mode], enabled: bool, changes: HeadChanges) -> Result<PlannedOutput, &'static str> {
     if !enabled {
-        return Err("turning a monitor off is not supported yet");
+        return Ok(PlannedOutput {
+            enabled,
+            mode: None,
+            position: None,
+            transform: None,
+            scale: None,
+        });
     }
     let mode = match changes.mode {
         None => None,
@@ -141,6 +149,7 @@ pub fn plan_output(modes: &[Mode], enabled: bool, changes: HeadChanges) -> Resul
         return Err("the scale must be between 0.5 and 4");
     }
     Ok(PlannedOutput {
+        enabled,
         mode,
         position: changes.position,
         transform: changes.transform,
@@ -200,7 +209,11 @@ impl HeadInstance {
         })
     }
 
-    fn send_state(&self, position: Point<i32, Logical>) {
+    fn send_state(&self, position: Option<Point<i32, Logical>>) {
+        let Some(position) = position else {
+            self.head.enabled(0);
+            return;
+        };
         self.head.enabled(1);
         if let Some(current) = self.output.current_mode()
             && let Some((_, mode)) = self.modes.iter().find(|(mode, _)| *mode == current)
@@ -221,10 +234,11 @@ impl HeadInstance {
 }
 
 impl Lucompositor {
-    fn current_outputs(&self) -> Vec<(Output, Point<i32, Logical>)> {
+    fn current_outputs(&self) -> Vec<(Output, Option<Point<i32, Logical>>)> {
         self.space
             .outputs()
-            .filter_map(|output| Some((output.clone(), self.space.output_geometry(output)?.loc)))
+            .filter_map(|output| Some((output.clone(), Some(self.space.output_geometry(output)?.loc))))
+            .chain(self.disabled_outputs.iter().map(|output| (output.clone(), None)))
             .collect()
     }
 
@@ -253,6 +267,28 @@ impl Lucompositor {
         }
     }
 
+    fn set_output_power(&mut self, output: &Output, on: bool) -> bool {
+        let Some(mut setter) = self.output_power_setter.take() else {
+            return false;
+        };
+        let changed = setter(self, output, on);
+        if self.output_power_setter.is_none() {
+            self.output_power_setter = Some(setter);
+        }
+        if !changed {
+            return false;
+        }
+        if on {
+            self.disabled_outputs.retain(|disabled| disabled != output);
+            self.attach_output(output);
+        } else {
+            self.detach_output(output);
+            self.disabled_outputs.push(output.clone());
+        }
+        tracing::info!(output = %output.name(), on, "turned a monitor on or off");
+        true
+    }
+
     fn set_output_mode(&mut self, output: &Output, mode: Mode) -> bool {
         let Some(mut setter) = self.output_mode_setter.take() else {
             return false;
@@ -268,6 +304,15 @@ impl Lucompositor {
         let mut applied = true;
         let mut positions = Vec::new();
         for (output, planned) in &plan {
+            let is_on = !self.disabled_outputs.contains(output);
+            if is_on != planned.enabled && !self.set_output_power(output, planned.enabled) {
+                tracing::warn!(output = %output.name(), on = planned.enabled, "could not turn the monitor on or off");
+                applied = false;
+                continue;
+            }
+            if !planned.enabled {
+                continue;
+            }
             if let Some(mode) = planned.mode
                 && output.current_mode() != Some(mode)
                 && !self.set_output_mode(output, mode)
@@ -293,7 +338,7 @@ impl Lucompositor {
         } else {
             self.place_outputs(positions);
         }
-        for (output, _) in &plan {
+        for (output, _) in plan.iter().filter(|(_, planned)| planned.enabled) {
             let mut layer_map = layer_map_for_output(output);
             layer_map.arrange();
             for layer in layer_map.layers() {
@@ -345,6 +390,11 @@ impl Lucompositor {
             );
             return;
         }
+        if !heads.iter().any(|(_, enabled, _)| *enabled) {
+            tracing::info!("refused a monitor configuration that turns every monitor off");
+            configuration.failed();
+            return;
+        }
         let mut plan = Vec::new();
         for (output, enabled, changes) in heads {
             match plan_output(&output.modes(), enabled, changes) {
@@ -360,12 +410,36 @@ impl Lucompositor {
             configuration.succeeded();
             return;
         }
+        let outputs: Vec<Output> = plan.iter().map(|(output, _)| output.clone()).collect();
         if self.apply_output_plan(plan) {
             configuration.succeeded();
         } else {
             configuration.failed();
         }
+        self.remember_monitor_setups(&outputs);
         self.output_configuration_changed();
+    }
+
+    fn remember_monitor_setups(&mut self, outputs: &[Output]) {
+        for output in outputs {
+            let key = crate::core::monitors::output_key(output);
+            let setup = if self.disabled_outputs.contains(output) {
+                crate::core::monitors::MonitorSetup {
+                    enabled: Some(false),
+                    ..self.monitor_setups.get(&key).copied().unwrap_or_default()
+                }
+            } else {
+                crate::core::monitors::MonitorSetup {
+                    enabled: None,
+                    mode: output.current_mode(),
+                    position: self.space.output_geometry(output).map(|geometry| geometry.loc),
+                    transform: Some(output.current_transform()),
+                    scale: self.output_scale_overrides.get(&output.name()).copied(),
+                }
+            };
+            self.monitor_setups.insert(key, setup);
+        }
+        crate::core::monitors::save(&self.monitor_setups);
     }
 }
 

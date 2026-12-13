@@ -3,15 +3,18 @@ use smithay::{
     desktop::{WindowSurfaceType, layer_map_for_output},
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     reexports::wayland_server::{
-        Client,
+        Client, Resource,
         protocol::{wl_buffer, wl_surface::WlSurface},
     },
+    reexports::calloop::Interest,
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
-            get_parent, is_sync_subsurface, with_states,
+            BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
+            add_blocker, add_pre_commit_hook, get_parent, is_sync_subsurface, with_states,
         },
+        dmabuf::get_dmabuf,
+        drm_syncobj::{DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState},
         shell::wlr_layer::LayerSurfaceData,
         shm::{ShmHandler, ShmState},
     },
@@ -25,9 +28,84 @@ use crate::{
 
 use super::xdg_shell;
 
+impl DrmSyncobjHandler for Lucompositor {
+    fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {
+        self.syncobj_state.as_mut()
+    }
+}
+
+fn wait_for_buffer_before_commit(state: &mut Lucompositor, surface: &WlSurface) {
+    let (acquire_point, dmabuf) = with_states(surface, |states| {
+        let acquire_point = states
+            .cached_state
+            .get::<DrmSyncobjCachedState>()
+            .pending()
+            .acquire_point
+            .clone();
+        let dmabuf = states
+            .cached_state
+            .get::<SurfaceAttributes>()
+            .pending()
+            .buffer
+            .as_ref()
+            .and_then(|assignment| match assignment {
+                BufferAssignment::NewBuffer(buffer) => get_dmabuf(buffer).cloned().ok(),
+                _ => None,
+            });
+        (acquire_point, dmabuf)
+    });
+    let Some(dmabuf) = dmabuf else {
+        return;
+    };
+    let Some(client) = surface.client() else {
+        return;
+    };
+    if let Some(acquire_point) = acquire_point {
+        match acquire_point.generate_blocker() {
+            Ok((blocker, source)) => {
+                let waiting = client.clone();
+                let inserted = state.handle.insert_source(source, move |_, _, state| {
+                    let display_handle = state.display_handle.clone();
+                    state.client_compositor_state(&waiting).blocker_cleared(state, &display_handle);
+                    Ok(())
+                });
+                if inserted.is_ok() {
+                    add_blocker(surface, blocker);
+                    return;
+                }
+            }
+            Err(error) => tracing::debug!(%error, "cannot wait for the app's acquire point"),
+        }
+    }
+    wait_for_implicit_fence(state, surface, &dmabuf, client);
+}
+
+fn wait_for_implicit_fence(
+    state: &mut Lucompositor,
+    surface: &WlSurface,
+    dmabuf: &smithay::backend::allocator::dmabuf::Dmabuf,
+    client: Client,
+) {
+    let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else {
+        return;
+    };
+    let inserted = state.handle.insert_source(source, move |_, _, state| {
+        let display_handle = state.display_handle.clone();
+        state.client_compositor_state(&client).blocker_cleared(state, &display_handle);
+        Ok(())
+    });
+    if inserted.is_ok() {
+        add_blocker(surface, blocker);
+    }
+}
+
 impl CompositorHandler for Lucompositor {
     fn compositor_state(&mut self) -> &mut CompositorState {
         &mut self.compositor_state
+    }
+
+    fn new_surface(&mut self, surface: &WlSurface) {
+        add_pre_commit_hook::<Self, _>(surface, |state, _, surface| wait_for_buffer_before_commit(state, surface));
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {

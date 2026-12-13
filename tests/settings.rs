@@ -1,9 +1,8 @@
 use super::{
     CUSTOM_KEYBINDING_PATH, CUSTOM_KEYBINDING_SCHEMA_ID, CompositorSettings,
-    FractionalScalingMode, GLIB_TEST_LOCK, KEYBINDINGS_SCHEMA_ID, OutputModeSettings,
+    FractionalScalingMode, GLIB_TEST_LOCK, KEYBINDINGS_SCHEMA_ID,
     PointerAccelProfile, SCHEMA_ID, find_compiled_schema, find_schema,
     is_valid_custom_id, parse_hex_color, resolve_effective_scale,
-    validate_output_scale,
 };
 use crate::core::keybindings::{Action, Binding};
 use gio::{
@@ -291,37 +290,6 @@ fn background_color_typos_are_rejected_instead_of_rendering_garbage() {
 }
 
 #[test]
-fn a_requested_resolution_matches_any_refresh_rate_when_none_is_set() {
-    let requested = OutputModeSettings {
-        width: 1920,
-        height: 1080,
-        refresh_rate: 0,
-    };
-
-    assert!(requested.matches_mode(1920, 1080, 60));
-    assert!(!requested.matches_mode(1280, 1080, 60));
-    assert!(OutputModeSettings {
-        width: 0,
-        height: 0,
-        refresh_rate: 0,
-    }
-    .uses_preferred_mode());
-}
-
-#[test]
-fn display_scale_outside_75_to_200_percent_is_refused() {
-    assert_eq!(validate_output_scale(0.75).unwrap(), 0.75);
-    assert_eq!(validate_output_scale(1.0).unwrap(), 1.0);
-    assert_eq!(validate_output_scale(1.25).unwrap(), 1.25);
-    assert_eq!(validate_output_scale(1.5).unwrap(), 1.5);
-    assert_eq!(validate_output_scale(1.75).unwrap(), 1.75);
-    assert_eq!(validate_output_scale(2.0).unwrap(), 2.0);
-    assert!(validate_output_scale(0.0).is_err());
-    assert!(validate_output_scale(4.5).is_err());
-    assert!(validate_output_scale(f64::NAN).is_err());
-}
-
-#[test]
 fn turning_off_fractional_scaling_rounds_to_a_safe_whole_scale() {
     assert_eq!(resolve_effective_scale(true, 0.75), 0.75);
     assert_eq!(resolve_effective_scale(false, 0.75), 1.0);
@@ -330,14 +298,13 @@ fn turning_off_fractional_scaling_rounds_to_a_safe_whole_scale() {
     assert_eq!(resolve_effective_scale(false, 2.0), 2.0);
 
     let (settings, _) = memory_settings();
-    settings.settings.set_double("output-scale", 0.75).unwrap();
-    assert_eq!(settings.output_scale(), 0.75);
+    assert_eq!(settings.output_scale_settings().with_requested_scale(0.75).effective_scale, 0.75);
 
     settings
         .settings
         .set_boolean("enable-fractional-scaling", false)
         .unwrap();
-    let resolved = settings.output_scale_settings();
+    let resolved = settings.output_scale_settings().with_requested_scale(0.75);
     assert!(!resolved.enable_fractional_scaling);
     assert_eq!(resolved.effective_scale, 1.0);
     assert!(matches!(
@@ -353,8 +320,7 @@ fn turning_off_fractional_scaling_rounds_to_a_safe_whole_scale() {
         .settings
         .set_boolean("enable-fractional-scaling", true)
         .unwrap();
-    settings.settings.set_double("output-scale", 1.5).unwrap();
-    let scale_up = settings.output_scale_settings();
+    let scale_up = settings.output_scale_settings().with_requested_scale(1.5);
     assert_eq!(scale_up.mode, FractionalScalingMode::ScaleUp);
     assert_eq!(scale_up.non_fractional_scale(), 1);
 
@@ -362,7 +328,7 @@ fn turning_off_fractional_scaling_rounds_to_a_safe_whole_scale() {
         .settings
         .set_string("fractional-scaling-mode", "scale-down")
         .unwrap();
-    assert_eq!(settings.output_scale_settings().non_fractional_scale(), 2);
+    assert_eq!(settings.output_scale_settings().with_requested_scale(1.5).non_fractional_scale(), 2);
 }
 
 #[test]

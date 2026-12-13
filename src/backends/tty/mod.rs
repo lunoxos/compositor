@@ -35,7 +35,7 @@ use smithay::{
         },
         drm::{
             ClientCapability, Device as _,
-            control::{Device as ControlDevice, Mode as DrmMode, ModeTypeFlags, connector, crtc},
+            control::{Device as ControlDevice, ModeTypeFlags, connector, crtc},
         },
         rustix::fs::OFlags,
         wayland_server::backend::GlobalId,
@@ -45,7 +45,6 @@ use smithay::{
 
 use crate::{
     compositor::Lucompositor,
-    core::settings::OutputModeSettings,
     frames::{RepaintOutcome, post_repaint, send_frame_callbacks},
 };
 
@@ -65,6 +64,7 @@ struct TtyOutput {
     frame_in_flight: bool,
     repaint_generation: u64,
     powered_off: bool,
+    disabled: bool,
     dmabuf_feedback: Option<OutputDmabufFeedback>,
     failing_since: Option<Instant>,
 }
@@ -130,6 +130,29 @@ struct TtyRuntime {
 }
 
 impl TtyRuntime {
+    fn set_output_power(&mut self, state: &mut Lucompositor, output: &Output, on: bool) -> bool {
+        let Some(entry) = self.outputs.iter_mut().find(|entry| entry.output == *output) else {
+            return false;
+        };
+        if on {
+            entry.disabled = false;
+            entry.powered_off = false;
+            entry.output_global = Some(entry.output.create_global::<Lucompositor>(&state.display_handle));
+        } else {
+            if let Err(error) = entry.drm_output.with_compositor(|compositor| compositor.clear()) {
+                tracing::warn!(?error, output = %output.name(), "failed to turn the monitor off");
+                return false;
+            }
+            entry.disabled = true;
+            entry.frame_in_flight = false;
+            entry.repaint_generation += 1;
+            if let Some(global) = entry.output_global.take() {
+                retire_global(state, global);
+            }
+        }
+        true
+    }
+
     fn set_output_mode(&mut self, output: &Output, mode: WlMode) -> bool {
         let TtyRuntime {
             outputs,
@@ -243,8 +266,6 @@ impl TtyRuntime {
             .or_else(|| modes.first())
             .copied()
             .ok_or("connected display has no usable modes")?;
-        let drm_mode = select_drm_mode(modes, preferred_mode, state.settings.output_mode());
-        let wl_mode = WlMode::from(drm_mode);
         let preferred_wl_mode = WlMode::from(preferred_mode);
         let output_name = format!(
             "{}-{}",
@@ -267,12 +288,26 @@ impl TtyRuntime {
             output.add_mode(WlMode::from(*mode));
         }
         output.set_preferred(preferred_wl_mode);
-        output.change_current_state(
-            Some(wl_mode),
-            None,
-            Some(state.settings.output_scale_settings().smithay_scale()),
-            None,
-        );
+        let saved = state
+            .monitor_setups
+            .get(&crate::core::monitors::output_key(&output))
+            .copied()
+            .unwrap_or_default();
+        let drm_mode = saved
+            .mode
+            .and_then(|mode| modes.iter().copied().find(|candidate| WlMode::from(*candidate) == mode))
+            .unwrap_or(preferred_mode);
+        let disabled = saved.enabled == Some(false) && state.space.outputs().next().is_some();
+        let wl_mode = WlMode::from(drm_mode);
+        let scale_settings = state.settings.output_scale_settings();
+        let scale = match saved.scale {
+            Some(scale) => {
+                state.output_scale_overrides.insert(output.name(), scale);
+                scale_settings.with_requested_scale(scale).smithay_scale()
+            }
+            None => scale_settings.smithay_scale(),
+        };
+        output.change_current_state(Some(wl_mode), saved.transform, Some(scale), None);
 
         let planes = self.output_manager.lock().device().planes(&crtc)?;
         let drm_output = self.output_manager.lock().initialize_output::<_, TtyRenderElement>(
@@ -285,8 +320,18 @@ impl TtyRuntime {
             &DrmOutputRenderElements::default(),
         )?;
 
-        let output_global = output.create_global::<Lucompositor>(&state.display_handle);
-        state.attach_output(&output);
+        let output_global = if disabled {
+            if let Err(error) = drm_output.with_compositor(|compositor| compositor.clear()) {
+                tracing::warn!(?error, output = %output_name, "failed to keep the monitor off");
+            }
+            state.disabled_outputs.push(output.clone());
+            state.output_configuration_changed();
+            None
+        } else {
+            let global = output.create_global::<Lucompositor>(&state.display_handle);
+            state.attach_output(&output);
+            Some(global)
+        };
 
         tracing::info!(
             output = %output_name,
@@ -300,11 +345,12 @@ impl TtyRuntime {
             connector: connector.handle(),
             crtc,
             output,
-            output_global: Some(output_global),
+            output_global,
             drm_output,
             frame_in_flight: false,
             repaint_generation: 0,
             powered_off: false,
+            disabled,
             dmabuf_feedback: None,
             failing_since: None,
         });
@@ -354,6 +400,15 @@ pub fn init_tty(
     let drm_fd = DrmDeviceFd::new(DeviceFd::from(device_fd));
     enable_virtual_cursor_plane(&drm_fd);
     let (drm_device, drm_notifier) = DrmDevice::new(drm_fd.clone(), true)?;
+    if smithay::wayland::drm_syncobj::supports_syncobj_eventfd(&drm_fd) {
+        state.syncobj_state = Some(smithay::wayland::drm_syncobj::DrmSyncobjState::new::<Lucompositor>(
+            &state.display_handle,
+            drm_fd.clone(),
+        ));
+        tracing::info!("explicit sync (linux-drm-syncobj-v1) is available");
+    } else {
+        tracing::info!("the GPU driver cannot do explicit sync; apps use implicit sync");
+    }
     let gpu_marker = crate::compositor::safe_mode::mark_gpu_starting();
     if std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some() {
         tracing::warn!("drawing without the GPU: Mesa's software renderer (llvmpipe) is in use");
@@ -583,6 +638,12 @@ pub fn init_tty(
     state.redraw_ping = Some(redraw_ping);
     let hook_runtime = runtime.clone();
     state.redraw_hook = Some(Box::new(move |state| render_all(&hook_runtime, state)));
+    let power_runtime = Rc::downgrade(&runtime);
+    state.output_power_setter = Some(Box::new(move |state, output, on| {
+        power_runtime
+            .upgrade()
+            .is_some_and(|runtime| runtime.borrow_mut().set_output_power(state, output, on))
+    }));
     let mode_runtime = Rc::downgrade(&runtime);
     state.output_mode_setter = Some(Box::new(move |_, output, mode| {
         mode_runtime
@@ -721,6 +782,9 @@ fn render_crtc(
         if timer_generation.is_some_and(|generation| generation != entry.repaint_generation) {
             return;
         }
+        if entry.disabled {
+            return;
+        }
         if state.screen_blanked {
             if !entry.powered_off {
                 if let Err(error) = entry.drm_output.with_compositor(|compositor| compositor.clear()) {
@@ -798,39 +862,6 @@ fn render_crtc(
     if let Err(error) = state.display_handle.flush_clients() {
         tracing::warn!(?error, "failed to flush Wayland clients");
     }
-}
-
-fn select_drm_mode(
-    modes: &[DrmMode],
-    preferred_mode: DrmMode,
-    mode_settings: OutputModeSettings,
-) -> DrmMode {
-    if mode_settings.uses_preferred_mode() {
-        return preferred_mode;
-    }
-
-    modes
-        .iter()
-        .filter(|mode| {
-            let (width, height) = mode.size();
-            mode_settings.matches_mode(width as u32, height as u32, mode.vrefresh())
-        })
-        .max_by_key(|mode| {
-            (
-                mode.mode_type().contains(ModeTypeFlags::PREFERRED),
-                mode.vrefresh(),
-            )
-        })
-        .copied()
-        .unwrap_or_else(|| {
-            tracing::warn!(
-                width = mode_settings.width,
-                height = mode_settings.height,
-                refresh_rate = mode_settings.refresh_rate,
-                "no supported output mode matches settings; falling back to preferred mode"
-            );
-            preferred_mode
-        })
 }
 
 fn output_frame_interval(output: &Output) -> Duration {

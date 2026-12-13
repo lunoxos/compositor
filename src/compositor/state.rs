@@ -188,7 +188,11 @@ pub struct Lucompositor {
     pub workspace_state: WorkspaceState,
     pub(crate) output_management_state: crate::wayland::output_management::OutputManagementState,
     pub(crate) output_mode_setter: Option<crate::wayland::output_management::ModeSetter>,
+    pub(crate) output_power_setter: Option<crate::wayland::output_management::PowerSetter>,
+    pub(crate) disabled_outputs: Vec<smithay::output::Output>,
     pub(crate) output_scale_overrides: HashMap<String, f64>,
+    pub(crate) monitor_setups: HashMap<String, crate::core::monitors::MonitorSetup>,
+    pub(crate) syncobj_state: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
     pub settings: CompositorSettings,
     pub cursor_status: CursorImageStatus,
     pub cursor_manager: CursorManager,
@@ -215,7 +219,9 @@ impl Lucompositor {
         display: Display<Self>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let settings = CompositorSettings::new()?;
-        Self::new_with_settings(event_loop, display, settings, true)
+        let mut state = Self::new_with_settings(event_loop, display, settings, true)?;
+        state.monitor_setups = crate::core::monitors::load();
+        Ok(state)
     }
 
     pub fn new_safe(
@@ -470,7 +476,11 @@ impl Lucompositor {
             workspace_state,
             output_management_state,
             output_mode_setter: None,
+            output_power_setter: None,
+            disabled_outputs: Vec::new(),
             output_scale_overrides: HashMap::new(),
+            monitor_setups: HashMap::new(),
+            syncobj_state: None,
             settings,
             cursor_status: CursorImageStatus::default_named(),
             cursor_manager,

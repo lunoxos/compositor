@@ -206,25 +206,6 @@ impl OutputScaleSettings {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OutputModeSettings {
-    pub width: u32,
-    pub height: u32,
-    pub refresh_rate: u32,
-}
-
-impl OutputModeSettings {
-    pub fn uses_preferred_mode(self) -> bool {
-        self.width == 0 && self.height == 0 && self.refresh_rate == 0
-    }
-
-    pub fn matches_mode(self, width: u32, height: u32, refresh_rate: u32) -> bool {
-        (self.width == 0 || self.width == width)
-            && (self.height == 0 || self.height == height)
-            && (self.refresh_rate == 0 || self.refresh_rate == refresh_rate)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TitlebarButton {
     Minimize,
     Maximize,
@@ -572,34 +553,18 @@ impl CompositorSettings {
         }
     }
 
-    pub fn output_mode(&self) -> OutputModeSettings {
-        OutputModeSettings {
-            width: self.settings.uint("output-width"),
-            height: self.settings.uint("output-height"),
-            refresh_rate: self.settings.uint("output-refresh-rate"),
-        }
-    }
-
     pub fn output_scale_settings(&self) -> OutputScaleSettings {
         let enable_fractional_scaling = self.settings.boolean("enable-fractional-scaling");
         let mode = match self.settings.string("fractional-scaling-mode").as_str() {
             "scale-up" => FractionalScalingMode::ScaleUp,
             _ => FractionalScalingMode::ScaleDown,
         };
-        let raw_scale = self.settings.double("output-scale");
-        let requested_scale = validate_output_scale(raw_scale).unwrap_or(1.0);
-        let effective_scale = resolve_effective_scale(enable_fractional_scaling, requested_scale);
         OutputScaleSettings {
             enable_fractional_scaling,
             mode,
-            requested_scale,
-            effective_scale,
+            requested_scale: 1.0,
+            effective_scale: 1.0,
         }
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn output_scale(&self) -> f64 {
-        self.output_scale_settings().effective_scale
     }
 
     pub fn fallback_color(&self) -> [f32; 4] {
@@ -771,16 +736,6 @@ fn resolve_effective_scale(enable_fractional_scaling: bool, requested_scale: f64
     }
 }
 
-fn validate_output_scale(scale: f64) -> Result<f64, io::Error> {
-    if !scale.is_finite() || !(0.5..=4.0).contains(&scale) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("output-scale must be between 0.5 and 4.0, got {scale}"),
-        ));
-    }
-    Ok(scale)
-}
-
 fn parse_hex_color(value: &str) -> Result<[f32; 4], io::Error> {
     let bytes = value.as_bytes();
     if bytes.len() != 7
@@ -825,10 +780,6 @@ impl CompositorSettings {
             Some(backend),
         );
         (loaded, guard)
-    }
-
-    pub(crate) fn set_output_scale_for_test(&self, scale: f64) {
-        self.settings.set_double("output-scale", scale).unwrap();
     }
 
     pub(crate) fn set_boolean_for_test(&self, key: &str, value: bool) {

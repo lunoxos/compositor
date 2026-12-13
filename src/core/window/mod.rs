@@ -27,6 +27,9 @@ pub(crate) use geometry::{
     relocate_rect_to_area, tile_geometry, window_center,
 };
 pub(crate) use kind::{managed_surface, window_metadata};
+pub(crate) use lifecycle::is_always_on_top;
+#[cfg(test)]
+pub(crate) use lifecycle::needs_restack;
 pub use types::{FullscreenWindow, MAX_WORKSPACE_COUNT, MinimizedWindow, TileSide, TiledWindow};
 
 #[cfg(test)]

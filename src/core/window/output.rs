@@ -27,7 +27,17 @@ impl Lucompositor {
         if self.space.output_geometry(output).is_none() {
             let existing = output_geometries(&self.space);
             let origin = next_horizontal_output_origin(&existing);
-            self.space.map_output(output, origin);
+            let saved = self
+                .monitor_setups
+                .get(&crate::core::monitors::output_key(output))
+                .and_then(|setup| setup.position);
+            self.space.map_output(output, saved.unwrap_or(origin));
+            if saved.is_some()
+                && let Some(geometry) = self.space.output_geometry(output)
+                && existing.iter().any(|other| other.overlaps(geometry))
+            {
+                self.space.map_output(output, origin);
+            }
         }
         self.update_fractional_scales_for_all_surfaces();
         self.output_configuration_changed();
@@ -71,6 +81,7 @@ impl Lucompositor {
         }
 
         self.space.unmap_output(output);
+        self.disabled_outputs.retain(|disabled| disabled != output);
         self.relayout_outputs_horizontally();
         self.evacuate_windows_outside_outputs();
         self.clamp_pointer_into_outputs();

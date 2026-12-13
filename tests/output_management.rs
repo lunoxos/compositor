@@ -42,7 +42,6 @@ fn a_configuration_keeps_only_what_the_tool_asked_to_change() {
 #[test]
 fn impossible_requests_fail_instead_of_half_applying() {
     let modes = [mode(1920, 1080, 60_000)];
-    assert!(plan_output(&modes, false, HeadChanges::default()).is_err());
     let unknown_mode = HeadChanges {
         mode: Some(ModeChoice::Listed(mode(800, 600, 60_000))),
         ..HeadChanges::default()
@@ -60,4 +59,16 @@ fn every_wayland_rotation_maps_to_the_same_rotation() {
     assert_eq!(transform_from_wayland(WlTransform::Normal), Some(Transform::Normal));
     assert_eq!(transform_from_wayland(WlTransform::_270), Some(Transform::_270));
     assert_eq!(transform_from_wayland(WlTransform::Flipped90), Some(Transform::Flipped90));
+}
+
+#[test]
+fn a_monitor_turned_off_ignores_every_other_change_asked_for_it() {
+    let modes = [mode(1920, 1080, 60_000)];
+    let changes = HeadChanges {
+        scale: Some(2.0),
+        ..HeadChanges::default()
+    };
+    let planned = plan_output(&modes, false, changes).unwrap();
+    assert!(!planned.enabled);
+    assert_eq!(planned.scale, None);
 }

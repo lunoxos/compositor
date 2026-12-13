@@ -196,6 +196,7 @@ pub fn init_winit(
 }
 
 fn render_winit_frame(runtime: &mut WinitRuntime, state: &mut Lucompositor, paced: bool) {
+    state.keep_always_on_top_windows_above();
     let WinitRuntime {
         backend,
         output,

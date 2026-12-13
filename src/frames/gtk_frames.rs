@@ -42,6 +42,7 @@ const FLAG_ACTIVE: u32 = 1;
 const PAINT_WAIT: Duration = Duration::from_millis(500);
 const FLAG_MAXIMIZED: u32 = 2;
 const FLAG_TILED: u32 = 4;
+const FLAG_ABOVE: u32 = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameRequest {
@@ -265,9 +266,9 @@ pub fn take_message(buffer: &mut Vec<u8>) -> Result<Option<HelperMessage>, Strin
     }
 }
 
-pub fn encode_menu(id: u32, x: i32, y: i32, maximized: bool, monitor: &str) -> Vec<u8> {
+pub fn encode_menu(id: u32, x: i32, y: i32, maximized: bool, above: bool, monitor: &str) -> Vec<u8> {
     let monitor: String = monitor.chars().filter(|character| *character != '\n').take(256).collect();
-    let flags = if maximized { FLAG_MAXIMIZED } else { 0 };
+    let flags = if maximized { FLAG_MAXIMIZED } else { 0 } | if above { FLAG_ABOVE } else { 0 };
     let mut message = format!(
         "MENU {id} {} {} {flags} {}\n",
         x.clamp(0, 65535),
@@ -751,6 +752,7 @@ impl Lucompositor {
         };
         let local = at - geometry.loc.to_f64();
         let maximized = self.maximized_windows.contains_key(&surface);
+        let above = crate::core::window::is_always_on_top(&surface);
         let monitor = output.physical_properties().model;
         let frames = &mut self.gtk_frames;
         let serial = frames.next_serial.wrapping_add(1);
@@ -759,6 +761,7 @@ impl Lucompositor {
             local.x.round() as i32 + MENU_POINTER_GAP,
             local.y.round() as i32 + MENU_POINTER_GAP,
             maximized,
+            above,
             &monitor,
         );
         let written = frames.writer.as_mut().map(|writer| writer.write_all(&message));
