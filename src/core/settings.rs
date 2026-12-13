@@ -452,6 +452,13 @@ impl CompositorSettings {
         Some(request)
     }
 
+    pub fn audible_bell(&self) -> bool {
+        self.wm_settings
+            .as_ref()
+            .filter(|wm| wm.settings_schema().is_some_and(|schema| schema.has_key("audible-bell")))
+            .is_none_or(|wm| wm.boolean("audible-bell"))
+    }
+
     pub fn titlebar_click_action(&self, key: &str) -> String {
         let fallback = match key {
             "action-double-click-titlebar" => "toggle-maximize",

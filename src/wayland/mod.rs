@@ -215,6 +215,20 @@ impl SecurityContextHandler for Lucompositor {
     }
 }
 
+impl smithay::wayland::xdg_foreign::XdgForeignHandler for Lucompositor {
+    fn xdg_foreign_state(&mut self) -> &mut smithay::wayland::xdg_foreign::XdgForeignState {
+        &mut self.xdg_foreign_state
+    }
+}
+
+impl smithay::wayland::xdg_toplevel_icon::XdgToplevelIconHandler for Lucompositor {}
+
+impl smithay::wayland::xdg_system_bell::XdgSystemBellHandler for Lucompositor {
+    fn ring(&mut self, _surface: Option<WlSurface>) {
+        self.ring_bell();
+    }
+}
+
 smithay::delegate_dispatch2!(Lucompositor);
 
 #[cfg(test)]

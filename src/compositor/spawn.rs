@@ -39,6 +39,17 @@ pub(crate) fn restart_delay(failures: u32) -> Duration {
     Duration::from_secs(1u64 << failures.min(5)).min(MAX_RESTART_DELAY)
 }
 
+pub(crate) const BELL_SOUNDS: &[(&str, &[&str])] = &[
+    ("canberra-gtk-play", &["--id", "bell"]),
+    ("pw-play", &["/usr/share/sounds/freedesktop/stereo/bell.oga"]),
+    ("paplay", &["/usr/share/sounds/freedesktop/stereo/bell.oga"]),
+];
+pub(crate) const BELL_GAP: Duration = Duration::from_millis(150);
+
+pub(crate) fn bell_due(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.is_none_or(|last| now.saturating_duration_since(last) >= BELL_GAP)
+}
+
 pub(crate) const LOCK_SCREENS: &[(&str, &[&str])] = &[("swaylock", &["-f"]), ("gtklock", &["-d"]), ("waylock", &[])];
 
 pub(crate) const SESSION_START_SCRIPT: &str = "if command -v dbus-update-activation-environment >/dev/null 2>&1; then dbus-update-activation-environment --systemd \"$@\"; else systemctl --user import-environment \"$@\"; fi; systemctl --user start lunox-session.target";
@@ -202,6 +213,15 @@ impl Lucompositor {
         if let Err(error) = restart {
             tracing::error!(error = %error.error, "could not schedule a shell restart");
         }
+    }
+
+    pub(crate) fn ring_bell(&mut self) {
+        let now = std::time::Instant::now();
+        if !self.settings.audible_bell() || !bell_due(self.last_bell, now) {
+            return;
+        }
+        self.last_bell = Some(now);
+        self.run_hardware_command("bell", BELL_SOUNDS);
     }
 
     pub(crate) fn lock_session(&mut self) {

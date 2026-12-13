@@ -115,6 +115,12 @@ pub struct Lucompositor {
     pub(crate) logind: Option<crate::compositor::logind::Logind>,
     pub(crate) xdg_dialog_state: smithay::wayland::shell::xdg::dialog::XdgDialogState,
     pub(crate) presentation_state: smithay::wayland::presentation::PresentationState,
+    pub(crate) single_pixel_buffer_state: smithay::wayland::single_pixel_buffer::SinglePixelBufferState,
+    pub(crate) alpha_modifier_state: smithay::wayland::alpha_modifier::AlphaModifierState,
+    pub(crate) content_type_state: smithay::wayland::content_type::ContentTypeState,
+    pub(crate) xdg_foreign_state: smithay::wayland::xdg_foreign::XdgForeignState,
+    pub(crate) toplevel_icon_manager: smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager,
+    pub(crate) system_bell_state: smithay::wayland::xdg_system_bell::XdgSystemBellState,
     pub(crate) fifo_manager_state: smithay::wayland::fifo::FifoManagerState,
     pub(crate) commit_timing_manager_state: smithay::wayland::commit_timing::CommitTimingManagerState,
     pub(crate) monotonic_clock: smithay::utils::Clock<smithay::utils::Monotonic>,
@@ -123,6 +129,7 @@ pub struct Lucompositor {
     pub(crate) restart_requested: bool,
     pub(crate) shell_failures: u32,
     pub(crate) buttons_held: u32,
+    pub(crate) last_bell: Option<std::time::Instant>,
     pub(crate) hangs: crate::core::window::responsiveness::HangTracker,
     pub(crate) logged_stack: Vec<Option<String>>,
     pub(crate) pending_window_menu: Option<(smithay::desktop::Window, smithay::utils::Point<f64, smithay::utils::Logical>)>,
@@ -242,6 +249,13 @@ impl Lucompositor {
         let presentation_state = smithay::wayland::presentation::PresentationState::new::<Self>(&dh, 1);
         let fifo_manager_state = smithay::wayland::fifo::FifoManagerState::new::<Self>(&dh);
         let commit_timing_manager_state = smithay::wayland::commit_timing::CommitTimingManagerState::new::<Self>(&dh);
+        let single_pixel_buffer_state =
+            smithay::wayland::single_pixel_buffer::SinglePixelBufferState::new::<Self>(&dh);
+        let alpha_modifier_state = smithay::wayland::alpha_modifier::AlphaModifierState::new::<Self>(&dh);
+        let content_type_state = smithay::wayland::content_type::ContentTypeState::new::<Self>(&dh);
+        let xdg_foreign_state = smithay::wayland::xdg_foreign::XdgForeignState::new::<Self>(&dh);
+        let toplevel_icon_manager = smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager::new::<Self>(&dh);
+        let system_bell_state = smithay::wayland::xdg_system_bell::XdgSystemBellState::new::<Self>(&dh);
         let xdg_dialog_state = smithay::wayland::shell::xdg::dialog::XdgDialogState::new::<Self>(&dh);
         let decoration_state = XdgDecorationState::new::<Self>(&dh);
         let activation_state = XdgActivationState::new::<Self>(&dh);
@@ -380,6 +394,12 @@ impl Lucompositor {
             logind: None,
             xdg_dialog_state,
             presentation_state,
+            single_pixel_buffer_state,
+            alpha_modifier_state,
+            content_type_state,
+            xdg_foreign_state,
+            toplevel_icon_manager,
+            system_bell_state,
             fifo_manager_state,
             commit_timing_manager_state,
             monotonic_clock: smithay::utils::Clock::new(),
@@ -389,6 +409,7 @@ impl Lucompositor {
             shell_failures: 0,
             last_titlebar_click: None,
             buttons_held: 0,
+            last_bell: None,
             hangs: Default::default(),
             logged_stack: Vec::new(),
             pending_window_menu: None,

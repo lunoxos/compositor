@@ -267,3 +267,20 @@ fn apps_can_mark_their_dialogs_as_modal() {
     let app = connect(&mut event_loop, &mut state);
     assert!(app.has_global("xdg_wm_dialog_v1"));
 }
+
+#[test]
+fn small_helper_protocols_apps_look_for_are_offered() {
+    let (mut event_loop, mut state, _guard) = Lucompositor::new_for_test();
+    let app = connect(&mut event_loop, &mut state);
+    for global in [
+        "wp_single_pixel_buffer_manager_v1",
+        "wp_alpha_modifier_v1",
+        "wp_content_type_manager_v1",
+        "zxdg_exporter_v2",
+        "zxdg_importer_v2",
+        "xdg_toplevel_icon_manager_v1",
+        "xdg_system_bell_v1",
+    ] {
+        assert!(app.has_global(global), "{global} is not offered");
+    }
+}

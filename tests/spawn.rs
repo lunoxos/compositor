@@ -170,3 +170,13 @@ fn a_crashing_shell_is_restarted_quickly_at_first_then_at_most_every_thirty_seco
     assert_eq!(restart_delay(5), Duration::from_secs(30));
     assert_eq!(restart_delay(50), Duration::from_secs(30));
 }
+
+#[test]
+fn a_flood_of_bells_plays_at_most_one_sound_per_moment() {
+    use super::{BELL_GAP, BELL_SOUNDS, bell_due};
+    let now = std::time::Instant::now();
+    assert!(bell_due(None, now));
+    assert!(!bell_due(Some(now), now + BELL_GAP / 2));
+    assert!(bell_due(Some(now), now + BELL_GAP));
+    assert_eq!(BELL_SOUNDS[0].0, "canberra-gtk-play");
+}
