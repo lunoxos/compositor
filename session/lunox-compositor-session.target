@@ -1,0 +1,7 @@
+[Unit]
+Description=Lunox desktop session, bound to the compositor service
+BindsTo=lunox-compositor.service graphical-session.target
+PropagatesStopTo=graphical-session.target
+After=lunox-compositor.service
+Wants=graphical-session-pre.target xdg-desktop-autostart.target
+After=graphical-session-pre.target

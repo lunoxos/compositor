@@ -1,6 +1,6 @@
 use super::{
-    ACTIVATION_ENVIRONMENT, ChildEnvironment, SESSION_START_SCRIPT, TERMINALS, parse_initial_command,
-    restart_delay, run_first_available,
+    ACTIVATION_ENVIRONMENT, ChildEnvironment, TERMINALS, app_scope_name, find_program, parse_initial_command,
+    restart_delay, run_first_available, session_start_script,
 };
 use std::{ffi::OsString, io, process::Command};
 
@@ -128,10 +128,10 @@ fn fake_tools(names: &[&str]) -> (std::path::PathBuf, std::path::PathBuf) {
     (dir, log)
 }
 
-fn run_session_start(dir: &std::path::Path) {
+fn run_session_start(dir: &std::path::Path, as_service: bool) {
     let status = Command::new("/bin/sh")
         .arg("-c")
-        .arg(SESSION_START_SCRIPT)
+        .arg(session_start_script(as_service))
         .arg("lunox-session")
         .args(ACTIVATION_ENVIRONMENT)
         .env("PATH", dir)
@@ -143,7 +143,7 @@ fn run_session_start(dir: &std::path::Path) {
 #[test]
 fn login_hands_the_display_to_systemd_and_dbus_then_starts_the_graphical_session() {
     let (dir, log) = fake_tools(&["dbus-update-activation-environment", "systemctl"]);
-    run_session_start(&dir);
+    run_session_start(&dir, false);
     let calls = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = calls.lines().collect();
     assert_eq!(lines.len(), 2);
@@ -154,11 +154,22 @@ fn login_hands_the_display_to_systemd_and_dbus_then_starts_the_graphical_session
 #[test]
 fn without_the_dbus_tool_the_display_still_reaches_systemd() {
     let (dir, log) = fake_tools(&["systemctl"]);
-    run_session_start(&dir);
+    run_session_start(&dir, false);
     let calls = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = calls.lines().collect();
     assert!(lines[0].starts_with("systemctl --user import-environment WAYLAND_DISPLAY DISPLAY"));
     assert_eq!(lines[1], "systemctl --user start lunox-session.target");
+}
+
+#[test]
+fn as_a_service_the_session_bound_to_the_compositor_starts_after_the_display_is_known() {
+    let (dir, log) = fake_tools(&["dbus-update-activation-environment", "systemctl", "autostart-test"]);
+    run_session_start(&dir, true);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = calls.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].starts_with("dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY"));
+    assert_eq!(lines[1], "systemctl --user start lunox-compositor-session.target");
 }
 
 #[test]
@@ -179,4 +190,36 @@ fn a_flood_of_bells_plays_at_most_one_sound_per_moment() {
     assert!(!bell_due(Some(now), now + BELL_GAP / 2));
     assert!(bell_due(Some(now), now + BELL_GAP));
     assert_eq!(BELL_SOUNDS[0].0, "canberra-gtk-play");
+}
+
+#[test]
+fn each_launched_app_gets_its_own_scope_named_after_the_program() {
+    assert_eq!(
+        app_scope_name(std::path::Path::new("/usr/bin/ptyxis"), 0xabc),
+        "app-lunox-ptyxis-abc.scope"
+    );
+    assert_eq!(
+        app_scope_name(std::path::Path::new("/usr/bin/gnome-terminal"), 1),
+        "app-lunox-gnome\\x2dterminal-1.scope"
+    );
+    assert_eq!(
+        app_scope_name(std::path::Path::new("/opt/My App"), 2),
+        "app-lunox-My\\x20App-2.scope"
+    );
+}
+
+#[test]
+fn a_program_is_found_on_the_path_or_by_its_own_path_and_missing_ones_are_reported() {
+    let (dir, _) = fake_tools(&["lunox-find-me"]);
+    let path = std::ffi::OsString::from(format!("/nonexistent:{}", dir.display()));
+    assert_eq!(
+        find_program(std::path::Path::new("lunox-find-me"), Some(path.as_os_str())),
+        Some(dir.join("lunox-find-me"))
+    );
+    assert_eq!(
+        find_program(&dir.join("lunox-find-me"), None),
+        Some(dir.join("lunox-find-me"))
+    );
+    assert_eq!(find_program(std::path::Path::new("lunox-not-there"), Some(path.as_os_str())), None);
+    assert_eq!(find_program(std::path::Path::new("lunox-find-me"), None), None);
 }

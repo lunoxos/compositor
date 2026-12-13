@@ -181,8 +181,7 @@ after_service_exit() {
 }
 
 stop_service() {
-    systemctl --user stop "$service" 2>/dev/null
-    systemctl --user kill "$service" 2>/dev/null
+    systemctl --user stop "$service" 'app-lunox-*.scope' 2>/dev/null
     systemctl --user stop lunox-session.target 2>/dev/null
 }
 

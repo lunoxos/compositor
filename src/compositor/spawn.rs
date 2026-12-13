@@ -1,7 +1,8 @@
 use std::{
     collections::BTreeMap,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::Duration,
 };
@@ -31,6 +32,30 @@ const TERMINALS: &[(&str, &[&str])] = &[
 ];
 
 pub(crate) const SESSION_TARGET: &str = "lunox-session.target";
+const APP_NAME_LIMIT: usize = 200;
+
+pub(crate) fn find_program(program: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
+    if program.components().count() > 1 {
+        return program.is_file().then(|| program.to_path_buf());
+    }
+    std::env::split_paths(path?)
+        .map(|dir| dir.join(program))
+        .find(|candidate| candidate.is_file())
+}
+
+pub(crate) fn app_scope_name(program: &Path, unique: u128) -> String {
+    let name = program.file_name().map(OsStr::to_string_lossy).unwrap_or_default();
+    let mut escaped = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b':') {
+            escaped.push(char::from(byte));
+        } else {
+            escaped.push_str(&format!("\\x{byte:02x}"));
+        }
+    }
+    escaped.truncate(APP_NAME_LIMIT);
+    format!("app-lunox-{escaped}-{unique:x}.scope")
+}
 
 pub(crate) const MAX_RESTART_DELAY: Duration = Duration::from_secs(30);
 pub(crate) const HEALTHY_UPTIME: Duration = Duration::from_secs(60);
@@ -52,7 +77,14 @@ pub(crate) fn bell_due(last: Option<std::time::Instant>, now: std::time::Instant
 
 pub(crate) const LOCK_SCREENS: &[(&str, &[&str])] = &[("swaylock", &["-f"]), ("gtklock", &["-d"]), ("waylock", &[])];
 
-pub(crate) const SESSION_START_SCRIPT: &str = "if command -v dbus-update-activation-environment >/dev/null 2>&1; then dbus-update-activation-environment --systemd \"$@\"; else systemctl --user import-environment \"$@\"; fi; systemctl --user start lunox-session.target";
+const EXPORT_ENVIRONMENT_SCRIPT: &str = "if command -v dbus-update-activation-environment >/dev/null 2>&1; then dbus-update-activation-environment --systemd \"$@\"; else systemctl --user import-environment \"$@\"; fi";
+
+pub(crate) const SERVICE_SESSION_TARGET: &str = "lunox-compositor-session.target";
+
+pub(crate) fn session_start_script(as_service: bool) -> String {
+    let target = if as_service { SERVICE_SESSION_TARGET } else { SESSION_TARGET };
+    format!("{EXPORT_ENVIRONMENT_SCRIPT}; systemctl --user start {target}")
+}
 
 pub(crate) const ACTIVATION_ENVIRONMENT: &[&str] = &[
     "WAYLAND_DISPLAY",
@@ -140,6 +172,30 @@ impl Lucompositor {
         command
     }
 
+    fn app_command(&self, program: impl AsRef<OsStr>) -> io::Result<Command> {
+        if !crate::compositor::systemd::is_service() {
+            return Ok(self.command(program));
+        }
+        let path = self
+            .child_environment
+            .get("PATH")
+            .map(OsString::from)
+            .or_else(|| std::env::var_os("PATH"));
+        let program = find_program(Path::new(program.as_ref()), path.as_deref())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let mut command = self.command("systemd-run");
+        command
+            .args(["--user", "--scope", "--quiet", "--collect", "--slice=app.slice"])
+            .arg(format!("--unit={}", app_scope_name(&program, unique)))
+            .arg("--")
+            .arg(program);
+        Ok(command)
+    }
+
     fn launch(&self, mut command: Command, label: String) -> io::Result<()> {
         let child = command.spawn()?;
         reap_when_exited(&self.handle, child, label);
@@ -148,7 +204,7 @@ impl Lucompositor {
 
     pub fn spawn_terminal(&mut self) {
         run_first_available("terminal", TERMINALS, |program, args| {
-            let mut command = self.command(program);
+            let mut command = self.app_command(program)?;
             command.args(args);
             self.launch(command, program.to_string())
         });
@@ -171,10 +227,9 @@ impl Lucompositor {
         let Some((program, args)) = argv.split_first() else {
             return;
         };
-        let mut command = self.command(program);
-        command.args(args);
         let label = program.to_string_lossy().into_owned();
-        match command.spawn() {
+        let spawned = self.app_command(program).and_then(|mut command| command.args(args).spawn());
+        match spawned {
             Ok(child) => {
                 let started = std::time::Instant::now();
                 watch_child(&self.handle, child, move |state, status| {
@@ -269,31 +324,50 @@ impl Lucompositor {
         let Some((program, args)) = argv.split_first() else {
             return;
         };
-        let mut command = self.command(program);
-        command.args(args);
         let label = program.to_string_lossy().into_owned();
-        if let Err(error) = self.launch(command, label.clone()) {
+        let launched = self.app_command(program).and_then(|mut command| {
+            command.args(args);
+            self.launch(command, label.clone())
+        });
+        if let Err(error) = launched {
             tracing::error!(%error, program = %label, "could not start command");
         }
     }
 
     pub fn spawn_shell_command(&mut self, shell_command: &str) {
-        let mut command = self.command("sh");
-        command.arg("-c").arg(shell_command);
-        if let Err(error) = self.launch(command, shell_command.to_string()) {
+        let launched = self.app_command("sh").and_then(|mut command| {
+            command.arg("-c").arg(shell_command);
+            self.launch(command, shell_command.to_string())
+        });
+        if let Err(error) = launched {
             tracing::error!(command = %shell_command, %error, "could not run custom keybinding command");
         }
     }
 
     pub fn start_systemd_session(&mut self) {
+        let as_service = crate::compositor::systemd::is_service();
         let mut command = self.command("sh");
         command
             .arg("-c")
-            .arg(SESSION_START_SCRIPT)
+            .arg(session_start_script(as_service))
             .arg("lunox-session")
             .args(ACTIVATION_ENVIRONMENT);
-        if let Err(error) = self.launch(command, SESSION_TARGET.into()) {
-            tracing::warn!(%error, "could not start the systemd user session");
+        match command.spawn() {
+            Ok(child) => watch_child(&self.handle, child, move |state, status| {
+                let started = status.as_ref().is_ok_and(|status| status.success());
+                if as_service && !started {
+                    tracing::warn!(?status, "systemd did not start the session; starting the autostart entries here");
+                    state.run_autostart();
+                } else {
+                    report_exit(SESSION_TARGET, status);
+                }
+            }),
+            Err(error) => {
+                tracing::warn!(%error, "could not start the systemd user session");
+                if as_service {
+                    self.run_autostart();
+                }
+            }
         }
     }
 

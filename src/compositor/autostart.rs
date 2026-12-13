@@ -169,10 +169,7 @@ pub fn autostart_files(dirs: &[PathBuf]) -> Vec<(String, PathBuf)> {
 }
 
 fn program_exists(program: &str) -> bool {
-    if program.contains('/') {
-        return Path::new(program).is_file();
-    }
-    env::var_os("PATH").is_some_and(|path| env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+    crate::compositor::spawn::find_program(Path::new(program), env::var_os("PATH").as_deref()).is_some()
 }
 
 impl Lucompositor {

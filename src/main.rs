@@ -88,7 +88,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if owns_session {
             state.start_logind();
             state.start_systemd_session();
-            state.run_autostart();
+            if !compositor::systemd::is_service() {
+                state.run_autostart();
+            }
         }
 
         match spawn::parse_initial_command(launch.rest) {

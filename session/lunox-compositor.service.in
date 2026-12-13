@@ -11,6 +11,5 @@ Restart=on-failure
 RestartSec=0
 WatchdogSec=20
 TimeoutStopSec=120
-KillMode=process
 FileDescriptorStoreMax=2
 Slice=session.slice
