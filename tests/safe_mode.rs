@@ -1,4 +1,4 @@
-use super::{SafeMode, crash_report_name, describe_exit, panic_report_path, parse_launch_options};
+use super::{SafeMode, crash_report_name, describe_exit, gpu_marker_path, panic_report_path, parse_launch_options};
 use std::{ffi::OsString, path::Path};
 
 fn args(values: &[&str]) -> Vec<OsString> {
@@ -38,5 +38,13 @@ fn crash_reports_get_a_dated_name_and_panics_are_kept_in_the_runtime_folder() {
     assert_eq!(
         panic_report_path(Path::new("/run/user/1000")),
         Path::new("/run/user/1000/lunox/panic.txt")
+    );
+}
+
+#[test]
+fn the_gpu_set_up_marker_is_where_the_session_script_looks_for_it() {
+    assert_eq!(
+        gpu_marker_path(Path::new("/run/user/1000")),
+        Path::new("/run/user/1000/lunox/gpu-starting")
     );
 }

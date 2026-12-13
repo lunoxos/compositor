@@ -75,6 +75,25 @@ pub fn panic_report_path(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join("lunox").join("panic.txt")
 }
 
+pub fn gpu_marker_path(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join("lunox").join("gpu-starting")
+}
+
+pub fn mark_gpu_starting() -> Option<PathBuf> {
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty())?;
+    let path = gpu_marker_path(Path::new(&runtime_dir));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match std::fs::write(&path, b"") {
+        Ok(()) => Some(path),
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "could not mark the GPU set-up; a driver crash will look like a Lunox crash");
+            None
+        }
+    }
+}
+
 pub fn install_panic_report() {
     let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) else {
         return;

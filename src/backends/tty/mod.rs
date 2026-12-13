@@ -110,6 +110,7 @@ struct TtyRuntime {
     outputs: Vec<TtyOutput>,
     renderer: GlesRenderer,
     session_active: bool,
+    gpu_marker: Option<std::path::PathBuf>,
 }
 
 impl TtyRuntime {
@@ -282,6 +283,13 @@ pub fn init_tty(
     let drm_fd = DrmDeviceFd::new(DeviceFd::from(device_fd));
     enable_virtual_cursor_plane(&drm_fd);
     let (drm_device, drm_notifier) = DrmDevice::new(drm_fd.clone(), true)?;
+    let gpu_marker = crate::compositor::safe_mode::mark_gpu_starting();
+    if std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some() {
+        tracing::warn!("drawing without the GPU: Mesa's software renderer (llvmpipe) is in use");
+    } else if std::env::var_os("LUNOX_DEBUG_GPU_CRASH").is_some() {
+        tracing::error!("LUNOX_DEBUG_GPU_CRASH: aborting while the GPU is being set up");
+        std::process::abort();
+    }
     let gbm = GbmDevice::new(drm_fd.clone())?;
     let egl_display = unsafe { EGLDisplay::new(gbm.clone())? };
     let egl_context = EGLContext::new_with_priority(&egl_display, ContextPriority::RealTime)?;
@@ -321,6 +329,7 @@ pub fn init_tty(
         outputs: Vec::new(),
         renderer,
         session_active: true,
+        gpu_marker,
     }));
     runtime.borrow_mut().rescan_connectors(state);
     if runtime.borrow().outputs.is_empty() {
@@ -363,6 +372,10 @@ pub fn init_tty(
                     let sequence = metadata.as_ref().map_or(0, |metadata| u64::from(metadata.sequence));
                     let finished = {
                         let mut runtime = drm_runtime.borrow_mut();
+                        if let Some(marker) = runtime.gpu_marker.take() {
+                            let _ = std::fs::remove_file(&marker);
+                            tracing::info!("the first frame reached the screen; the renderer works");
+                        }
                         runtime
                             .outputs
                             .iter_mut()
