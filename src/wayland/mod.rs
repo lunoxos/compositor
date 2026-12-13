@@ -5,6 +5,7 @@ pub mod dmabuf;
 pub mod foreign_toplevel;
 pub mod fractional_scale;
 pub mod layer_shell;
+pub mod output_management;
 pub mod session;
 pub mod text_input;
 pub mod workspace;

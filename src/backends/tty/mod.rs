@@ -130,6 +130,43 @@ struct TtyRuntime {
 }
 
 impl TtyRuntime {
+    fn set_output_mode(&mut self, output: &Output, mode: WlMode) -> bool {
+        let TtyRuntime {
+            outputs,
+            renderer,
+            output_manager,
+            ..
+        } = self;
+        let Some(entry) = outputs.iter_mut().find(|entry| entry.output == *output) else {
+            return false;
+        };
+        let drm_mode = match output_manager.lock().device().get_connector(entry.connector, false) {
+            Ok(info) => info.modes().iter().copied().find(|candidate| WlMode::from(*candidate) == mode),
+            Err(error) => {
+                tracing::warn!(?error, output = %output.name(), "cannot read the monitor's modes");
+                None
+            }
+        };
+        let Some(drm_mode) = drm_mode else {
+            return false;
+        };
+        match entry
+            .drm_output
+            .use_mode::<_, TtyRenderElement>(drm_mode, renderer, &DrmOutputRenderElements::default())
+        {
+            Ok(()) => {
+                entry.output.change_current_state(Some(mode), None, None, None);
+                entry.dmabuf_feedback = None;
+                tracing::info!(output = %output.name(), width = mode.size.w, height = mode.size.h, refresh_mhz = mode.refresh, "switched the monitor's mode");
+                true
+            }
+            Err(error) => {
+                tracing::warn!(?error, output = %output.name(), "the monitor refused the new mode");
+                false
+            }
+        }
+    }
+
     fn rebuild_renderer(&mut self, state: &mut Lucompositor) -> Result<(), Box<dyn Error>> {
         let display = self.renderer.egl_context().display().clone();
         let context = EGLContext::new_with_priority(&display, ContextPriority::RealTime)?;
@@ -546,6 +583,12 @@ pub fn init_tty(
     state.redraw_ping = Some(redraw_ping);
     let hook_runtime = runtime.clone();
     state.redraw_hook = Some(Box::new(move |state| render_all(&hook_runtime, state)));
+    let mode_runtime = Rc::downgrade(&runtime);
+    state.output_mode_setter = Some(Box::new(move |_, output, mode| {
+        mode_runtime
+            .upgrade()
+            .is_some_and(|runtime| runtime.borrow_mut().set_output_mode(output, mode))
+    }));
     render_all(&runtime, state);
 
     tracing::info!("DRM output initialized; compositor owns the active TTY");

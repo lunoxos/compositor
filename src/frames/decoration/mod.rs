@@ -18,7 +18,6 @@ use crate::{
         gtk_frames::FrameRequest,
         gtk_shadow::{ShadowRequest, ShadowShape},
     },
-    wayland::xdg_shell::toplevel_metadata,
 };
 
 pub use crate::frames::window_animations::DecorationPiece;
@@ -121,8 +120,7 @@ pub fn decoration_pieces(
         .elements()
         .rev()
         .filter_map(|window| {
-            let toplevel = window.toplevel()?;
-            let surface = toplevel.wl_surface().clone();
+            let surface = crate::core::window::managed_surface(window)?;
             if state.fullscreen_windows.contains_key(&surface)
                 || !uses_server_side_decorations(window)
             {
@@ -137,7 +135,7 @@ pub fn decoration_pieces(
             if !has_buffer {
                 return None;
             }
-            let (title, _) = toplevel_metadata(&surface).unwrap_or_default();
+            let (title, _) = crate::core::window::window_metadata(window);
             Some((surface, content, title))
         })
         .collect();

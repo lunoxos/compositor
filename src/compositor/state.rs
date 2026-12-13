@@ -186,6 +186,9 @@ pub struct Lucompositor {
     pub window_parents: HashMap<WlSurface, Option<WlSurface>>,
     pub foreign_toplevel_state: ForeignToplevelManagementState,
     pub workspace_state: WorkspaceState,
+    pub(crate) output_management_state: crate::wayland::output_management::OutputManagementState,
+    pub(crate) output_mode_setter: Option<crate::wayland::output_management::ModeSetter>,
+    pub(crate) output_scale_overrides: HashMap<String, f64>,
     pub settings: CompositorSettings,
     pub cursor_status: CursorImageStatus,
     pub cursor_manager: CursorManager,
@@ -284,6 +287,7 @@ impl Lucompositor {
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
         let foreign_toplevel_state = ForeignToplevelManagementState::new::<Self>(&dh);
         let workspace_state = WorkspaceState::new::<Self>(&dh);
+        let output_management_state = crate::wayland::output_management::OutputManagementState::new(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let popups = PopupManager::default();
         let layer_shell_state =
@@ -464,6 +468,9 @@ impl Lucompositor {
             window_parents: HashMap::new(),
             foreign_toplevel_state,
             workspace_state,
+            output_management_state,
+            output_mode_setter: None,
+            output_scale_overrides: HashMap::new(),
             settings,
             cursor_status: CursorImageStatus::default_named(),
             cursor_manager,

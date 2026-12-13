@@ -215,10 +215,12 @@ impl Lucompositor {
             );
         }
 
-        let scale = desired.smithay_scale();
-        let preferred = desired.preferred_client_scale();
         let outputs: Vec<_> = self.space.outputs().cloned().collect();
         for output in &outputs {
+            let scale = match self.output_scale_overrides.get(&output.name()) {
+                Some(&overridden) => desired.with_requested_scale(overridden).smithay_scale(),
+                None => desired.smithay_scale(),
+            };
             output.change_current_state(None, None, Some(scale), None);
             let mut layer_map = layer_map_for_output(output);
             layer_map.arrange();
@@ -230,6 +232,7 @@ impl Lucompositor {
         }
 
         self.applied_output_scale = desired;
-        self.update_fractional_scales_for_all_surfaces(preferred);
+        self.update_fractional_scales_for_all_surfaces();
+        self.output_configuration_changed();
     }
 }

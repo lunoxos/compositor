@@ -195,6 +195,14 @@ impl OutputScaleSettings {
     pub fn preferred_client_scale(self) -> f64 {
         self.effective_scale
     }
+
+    pub fn with_requested_scale(self, requested_scale: f64) -> Self {
+        Self {
+            requested_scale,
+            effective_scale: resolve_effective_scale(self.enable_fractional_scaling, requested_scale),
+            ..self
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

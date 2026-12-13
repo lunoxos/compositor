@@ -16,6 +16,7 @@ use smithay::{
 const PRIVILEGED_GLOBALS: &[&str] = &[
     "zwlr_layer_shell_v1",
     "zwlr_foreign_toplevel_manager_v1",
+    "zwlr_output_manager_v1",
     "ext_workspace_manager_v1",
     "wp_security_context_manager_v1",
     "ext_session_lock_manager_v1",

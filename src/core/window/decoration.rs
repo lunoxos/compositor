@@ -125,7 +125,24 @@ pub(crate) fn server_side_min_size(
     Size::from((app_min.w.max(width), app_min.h.max(height)))
 }
 
+pub(crate) fn x11_wants_server_side(
+    override_redirect: bool,
+    draws_own_frame: bool,
+    kind: Option<smithay::xwayland::xwm::WmWindowType>,
+) -> bool {
+    use smithay::xwayland::xwm::WmWindowType;
+    !override_redirect
+        && !draws_own_frame
+        && matches!(
+            kind,
+            None | Some(WmWindowType::Normal | WmWindowType::Dialog | WmWindowType::Utility)
+        )
+}
+
 pub(crate) fn uses_server_side_decorations(window: &Window) -> bool {
+    if let Some(x11) = window.x11_surface() {
+        return x11_wants_server_side(x11.is_override_redirect(), x11.is_decorated(), x11.window_type());
+    }
     let Some(toplevel) = window.toplevel() else {
         return false;
     };

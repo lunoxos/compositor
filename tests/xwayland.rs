@@ -60,3 +60,16 @@ fn x11_window_that_did_not_move_is_not_flooded_with_configure_events() {
     let told_app = Rectangle::new((250, 120).into(), (640, 480).into());
     assert_eq!(x11_configure_target((250, 120).into(), told_app), None);
 }
+
+#[test]
+fn x11_windows_get_a_lunox_titlebar_unless_they_draw_their_own_or_are_not_real_windows() {
+    use crate::core::window::x11_wants_server_side;
+    use smithay::xwayland::xwm::WmWindowType;
+    assert!(x11_wants_server_side(false, false, None));
+    assert!(x11_wants_server_side(false, false, Some(WmWindowType::Normal)));
+    assert!(x11_wants_server_side(false, false, Some(WmWindowType::Dialog)));
+    assert!(!x11_wants_server_side(false, true, Some(WmWindowType::Normal)));
+    assert!(!x11_wants_server_side(true, false, None));
+    assert!(!x11_wants_server_side(false, false, Some(WmWindowType::Splash)));
+    assert!(!x11_wants_server_side(false, false, Some(WmWindowType::Dock)));
+}

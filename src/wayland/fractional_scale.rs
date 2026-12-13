@@ -32,13 +32,14 @@ impl Lucompositor {
             .unwrap_or_else(|| self.applied_output_scale.preferred_client_scale())
     }
 
-    pub(crate) fn update_fractional_scales_for_all_surfaces(&self, scale: f64) {
+    pub(crate) fn update_fractional_scales_for_all_surfaces(&self) {
         for window in self.all_windows() {
             if let Some(surface) = window.wl_surface() {
-                set_surface_tree_preferred_scale(&surface, scale);
+                set_surface_tree_preferred_scale(&surface, self.preferred_scale_for_surface(&surface));
             }
         }
         for output in self.space.outputs() {
+            let scale = output.current_scale().fractional_scale();
             let layer_map = layer_map_for_output(output);
             for layer in layer_map.layers() {
                 set_surface_tree_preferred_scale(layer.layer_surface().wl_surface(), scale);

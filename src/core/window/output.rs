@@ -29,9 +29,8 @@ impl Lucompositor {
             let origin = next_horizontal_output_origin(&existing);
             self.space.map_output(output, origin);
         }
-        self.update_fractional_scales_for_all_surfaces(
-            self.applied_output_scale.preferred_client_scale(),
-        );
+        self.update_fractional_scales_for_all_surfaces();
+        self.output_configuration_changed();
     }
 
     pub(crate) fn detach_output(&mut self, output: &Output) {
@@ -75,12 +74,11 @@ impl Lucompositor {
         self.relayout_outputs_horizontally();
         self.evacuate_windows_outside_outputs();
         self.clamp_pointer_into_outputs();
-        self.update_fractional_scales_for_all_surfaces(
-            self.applied_output_scale.preferred_client_scale(),
-        );
+        self.update_fractional_scales_for_all_surfaces();
+        self.output_configuration_changed();
     }
 
-    fn relayout_outputs_horizontally(&mut self) {
+    pub(crate) fn relayout_outputs_horizontally(&mut self) {
         let mut outputs: Vec<(Output, Rectangle<i32, Logical>)> = self
             .space
             .outputs()
@@ -93,14 +91,24 @@ impl Lucompositor {
         outputs.sort_by_key(|(_, geo)| (geo.loc.x, geo.loc.y));
 
         let mut next_x = 0;
-        let mut shifts: Vec<(Rectangle<i32, Logical>, Point<i32, Logical>)> = Vec::new();
+        let mut targets = Vec::new();
         for (output, old_geo) in outputs {
-            let target = Point::from((next_x, 0));
+            targets.push((output, Point::from((next_x, 0))));
+            next_x += old_geo.size.w;
+        }
+        self.place_outputs(targets);
+    }
+
+    pub(crate) fn place_outputs(&mut self, targets: Vec<(Output, Point<i32, Logical>)>) {
+        let mut shifts: Vec<(Rectangle<i32, Logical>, Point<i32, Logical>)> = Vec::new();
+        for (output, target) in targets {
+            let Some(old_geo) = self.space.output_geometry(&output) else {
+                continue;
+            };
             if old_geo.loc != target {
                 shifts.push((old_geo, target - old_geo.loc));
                 self.space.map_output(&output, target);
             }
-            next_x += old_geo.size.w;
         }
 
         if shifts.is_empty() {
@@ -179,7 +187,7 @@ impl Lucompositor {
         }
     }
 
-    fn evacuate_windows_outside_outputs(&mut self) {
+    pub(crate) fn evacuate_windows_outside_outputs(&mut self) {
         let Some(fallback) = self.space.outputs().next().cloned() else {
             return;
         };
@@ -230,7 +238,7 @@ impl Lucompositor {
         }
     }
 
-    fn clamp_pointer_into_outputs(&mut self) {
+    pub(crate) fn clamp_pointer_into_outputs(&mut self) {
         let outputs = output_geometries(&self.space);
         let Some(pointer) = self.seat.get_pointer() else {
             return;
