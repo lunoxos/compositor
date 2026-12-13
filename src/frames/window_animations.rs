@@ -22,7 +22,7 @@ use smithay::{
 use crate::{
     compositor::Lucompositor,
     core::window::{decoration_frame, managed_surface, uses_server_side_decorations},
-    frames::animation::{Dim, Effect, RESIZE_COMMIT_TIMEOUT, Running},
+    frames::animation::{Dim, Effect, RESIZE_COMMIT_TIMEOUT, Running, resize_animation_ready},
 };
 
 #[derive(Clone)]
@@ -151,6 +151,14 @@ pub fn capture_surface_tree(
         |_, _, _| true,
     );
     pieces
+}
+
+fn app_owes_a_new_size(window: &Window) -> bool {
+    window.toplevel().is_some_and(|toplevel| {
+        toplevel
+            .with_pending_state(|state| state.size)
+            .is_some_and(|size| size != window.geometry().size)
+    })
 }
 
 pub fn taskbar_target(output: Rectangle<i32, Logical>) -> Point<f64, Logical> {
@@ -326,6 +334,11 @@ impl Lucompositor {
         }
     }
 
+    pub(crate) fn forget_renderer_textures(&mut self) {
+        self.animations.ghosts.clear();
+        self.animations.departing.clear();
+    }
+
     pub(crate) fn forget_window_animations(&mut self, surface: &WlSurface) {
         self.animations.live.remove(surface);
         self.animations.pending_resize.remove(surface);
@@ -375,14 +388,14 @@ impl Lucompositor {
 
         let pending: Vec<WlSurface> = self.animations.pending_resize.keys().cloned().collect();
         for surface in pending {
-            let frame = self
-                .window_for_surface(&surface)
-                .and_then(|window| self.visual_frame(&window));
+            let window = self.window_for_surface(&surface);
+            let frame = window.as_ref().and_then(|window| self.visual_frame(window));
+            let app_still_resizing = window.as_ref().is_some_and(app_owes_a_new_size);
             let Some(entry) = self.animations.pending_resize.get(&surface) else {
                 continue;
             };
             match frame {
-                Some(frame) if frame.size != entry.from.size => {
+                Some(frame) if resize_animation_ready(entry.from, frame, app_still_resizing) => {
                     let Some(entry) = self.animations.pending_resize.remove(&surface) else {
                         continue;
                     };

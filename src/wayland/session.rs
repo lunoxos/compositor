@@ -90,6 +90,7 @@ impl SessionLockHandler for Lucompositor {
         }
         self.session_lock.locked = true;
         self.session_lock.surfaces.clear();
+        self.layer_keyboard = None;
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, Option::<WlSurface>::None, serial);
         }
@@ -101,6 +102,7 @@ impl SessionLockHandler for Lucompositor {
         self.session_lock.locked = false;
         self.session_lock.surfaces.clear();
         self.focus_topmost_window();
+        self.update_layer_keyboard_focus();
     }
 
     fn new_surface(&mut self, surface: LockSurface, wl_output: WlOutput) {

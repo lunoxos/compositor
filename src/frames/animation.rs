@@ -16,6 +16,14 @@ pub const BUTTON_HOVER: Duration = Duration::from_millis(500);
 pub const BUTTON_PRESS: Duration = Duration::from_millis(200);
 pub const BACKDROP_CHANGE: Duration = Duration::from_millis(200);
 pub const RESIZE_COMMIT_TIMEOUT: Duration = Duration::from_millis(1000);
+
+pub fn resize_animation_ready(
+    from: Rectangle<i32, Logical>,
+    frame: Rectangle<i32, Logical>,
+    app_still_resizing: bool,
+) -> bool {
+    frame.size != from.size || (frame.loc != from.loc && !app_still_resizing)
+}
 pub const DIM_BRIGHTNESS: f32 = 0.3;
 const OPEN_SCALE_X: f64 = 0.01;
 const OPEN_SCALE_Y: f64 = 0.05;

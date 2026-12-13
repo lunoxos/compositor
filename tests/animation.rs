@@ -1,5 +1,6 @@
 use super::{
     CLOSE_WINDOW, Dim, Effect, Look, MINIMIZE_WINDOW, Running, SHOW_WINDOW, ease_out_expo, ease_out_quad, progress,
+    resize_animation_ready,
 };
 use smithay::utils::{Logical, Point, Rectangle, Size};
 use std::time::{Duration, Instant};
@@ -140,4 +141,15 @@ fn a_window_dragged_out_of_maximized_shrinks_toward_the_pointer_and_follows_it()
     let later = shrink.look(moved, 0.5);
     let grab_moved = Point::from((500.0 + 400.0, 200.0 + 30.0));
     assert_eq!(later.apply(grab_moved), grab_moved);
+}
+
+#[test]
+fn a_tiled_window_sent_to_the_other_half_glides_at_once_instead_of_waiting_for_a_resize() {
+    let left = Rectangle::new((0, 0).into(), (960, 1080).into());
+    let right = Rectangle::new((960, 0).into(), (960, 1080).into());
+    assert!(resize_animation_ready(left, right, false));
+    assert!(!resize_animation_ready(left, right, true));
+    assert!(!resize_animation_ready(left, left, false));
+    let maximized = Rectangle::new((0, 0).into(), (1920, 1080).into());
+    assert!(resize_animation_ready(left, maximized, true));
 }

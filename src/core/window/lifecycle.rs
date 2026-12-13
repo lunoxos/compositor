@@ -501,7 +501,7 @@ impl Lucompositor {
     }
 
     pub(crate) fn focus_topmost_window(&mut self) {
-        if self.is_locked() {
+        if self.is_locked() || self.layer_keyboard.is_some() {
             return;
         }
         let focused = self
@@ -524,7 +524,7 @@ impl Lucompositor {
     #[track_caller]
     pub(crate) fn focus_window(&mut self, wl_surface: &WlSurface) {
         tracing::debug!(app = ?crate::wayland::xdg_shell::toplevel_metadata(wl_surface).map(|(_, app)| app), caller = %std::panic::Location::caller(), "focusing window");
-        if self.is_locked() {
+        if self.is_locked() || self.layer_keyboard.is_some() {
             return;
         }
         let serial = SERIAL_COUNTER.next_serial();
@@ -568,6 +568,9 @@ impl Lucompositor {
         }
         self.raise_with_attached(&window);
         self.dismiss_popup_grab(serial);
+        if self.layer_keyboard.is_some() {
+            return;
+        }
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
@@ -602,7 +605,7 @@ impl Lucompositor {
     }
 
     pub(crate) fn clear_window_focus(&mut self, serial: Serial) {
-        if self.is_locked() {
+        if self.is_locked() || self.layer_keyboard.is_some() {
             return;
         }
         self.space.elements().for_each(|window| {

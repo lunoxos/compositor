@@ -57,6 +57,10 @@ impl Lucompositor {
                 tracing::error!("debug-crash: aborting as requested through dconf");
                 std::process::abort();
             }
+            Some("gpu-hang") => {
+                tracing::error!("debug-crash: pretending the GPU stopped drawing, as requested through dconf");
+                self.debug_gpu_hang = true;
+            }
             Some("freeze") => {
                 tracing::error!("debug-crash: freezing the event loop as requested through dconf");
                 loop {

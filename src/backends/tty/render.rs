@@ -32,6 +32,9 @@ pub(super) fn render_output_frame(
     fallback_color: [f32; 4],
     feedback: Option<&OutputDmabufFeedback>,
 ) -> (RepaintOutcome, bool) {
+    if state.debug_gpu_hang {
+        return (RepaintOutcome::Failed, false);
+    }
     let fullscreen_space = state.fullscreen_space_for_output(output);
     let clear_color = frame_clear_color(fullscreen_space.is_some() || state.screen_blanked, fallback_color);
     let Some(output_geometry) = state.space.output_geometry(output) else {

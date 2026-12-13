@@ -4,6 +4,18 @@ use std::{
 };
 
 pub const RESTART_EXIT_CODE: i32 = 75;
+pub const GPU_STUCK_EXIT_CODE: i32 = 76;
+pub const GPU_STUCK_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+pub const GPU_REBUILD_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+
+pub fn gpu_rebuild_allowed(last_rebuild: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last_rebuild.is_none_or(|at| now.saturating_duration_since(at) >= GPU_REBUILD_WINDOW)
+}
+
+pub fn gpu_stuck(failing_since: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    failing_since.is_some_and(|since| now.saturating_duration_since(since) >= GPU_STUCK_LIMIT)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SafeMode {
@@ -54,6 +66,7 @@ pub fn parse_launch_options(args: impl IntoIterator<Item = OsString>) -> LaunchO
 pub fn describe_exit(status: Option<i32>) -> String {
     match status {
         Some(101) => "Lunox hit an internal error and stopped.".into(),
+        Some(GPU_STUCK_EXIT_CODE) => "The graphics card stopped drawing the screen, so Lunox restarted.".into(),
         Some(code) if code > 128 => match code - 128 {
             6 => "Lunox stopped responding or failed a safety check, and was stopped.".into(),
             11 => "Lunox crashed while accessing memory.".into(),

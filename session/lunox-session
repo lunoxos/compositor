@@ -31,6 +31,7 @@ pid=
 started=
 crash_status=
 software=
+gave_up=
 healthy_seconds=60
 software_after=2
 safe_after=3
@@ -124,6 +125,7 @@ handle_exit() {
             ;;
         safe)
             if [ "$crashes" -ge "$log_out_after" ]; then
+                gave_up=1
                 return 1
             fi
             delay="$backoff"
@@ -134,8 +136,8 @@ handle_exit() {
 }
 
 save_state() {
-    printf 'mode=%q crashes=%q backoff=%q pid=%q started=%q crash_status=%q software=%q\n' \
-        "$mode" "$crashes" "$backoff" "$pid" "$started" "$crash_status" "$software" > "$supervisor_state"
+    printf 'mode=%q crashes=%q backoff=%q pid=%q started=%q crash_status=%q software=%q gave_up=%q\n' \
+        "$mode" "$crashes" "$backoff" "$pid" "$started" "$crash_status" "$software" "$gave_up" > "$supervisor_state"
 }
 
 compositor_command() {
@@ -144,7 +146,14 @@ compositor_command() {
         *) command_line=("$compositor" --safe-mode) ;;
     esac
     if [ -n "$software" ]; then
-        command_line=(env LIBGL_ALWAYS_SOFTWARE=1 "${command_line[@]}")
+        local environment=(LIBGL_ALWAYS_SOFTWARE=1) drivers=() file
+        for file in /usr/share/vulkan/icd.d/lvp_icd.*.json; do
+            [ -e "$file" ] && drivers+=("$file")
+        done
+        if [ "${#drivers[@]}" -gt 0 ]; then
+            environment+=("VK_DRIVER_FILES=$(IFS=:; echo "${drivers[*]}")")
+        fi
+        command_line=(env "${environment[@]}" "${command_line[@]}")
     fi
 }
 
@@ -202,7 +211,8 @@ lead_service_session() {
     done
     stop_service
     trap - HUP INT TERM
-    [ -n "$was_active" ]
+    [ -r "$supervisor_state" ] && . "$supervisor_state"
+    [ -n "$was_active" ] || [ -n "$gave_up" ]
 }
 
 supervise_in_this_process() {
@@ -227,6 +237,7 @@ case "$1" in
         run_compositor_in_service
         ;;
     --after-exit)
+        [ -r "$session_environment" ] && . "$session_environment"
         after_service_exit
         exit 0
         ;;

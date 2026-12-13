@@ -108,6 +108,23 @@ pub fn decorated_frame_size(content_size: Size<i32, Logical>) -> Size<i32, Logic
     ))
 }
 
+pub const SERVER_SIDE_TITLE_ROOM: i32 = 32;
+pub const SERVER_SIDE_MIN_WIDTH: i32 = 104;
+
+pub(crate) fn server_side_min_size(
+    app_min: Size<i32, Logical>,
+    app_max: Size<i32, Logical>,
+    buttons: &[Rectangle<i32, Logical>],
+) -> Size<i32, Logical> {
+    let buttons_width: i32 = buttons.iter().map(|button| button.size.w).sum();
+    let limit = |max: i32| if max > 0 { max } else { i32::MAX };
+    let width = (buttons_width + SERVER_SIDE_TITLE_ROOM)
+        .max(SERVER_SIDE_MIN_WIDTH)
+        .min(limit(app_max.w));
+    let height = titlebar_height().min(limit(app_max.h));
+    Size::from((app_min.w.max(width), app_min.h.max(height)))
+}
+
 pub(crate) fn uses_server_side_decorations(window: &Window) -> bool {
     let Some(toplevel) = window.toplevel() else {
         return false;

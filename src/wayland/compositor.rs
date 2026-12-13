@@ -102,12 +102,14 @@ impl CompositorHandler for Lucompositor {
         }
 
         let mut zone_changed_on = None;
+        let mut layer_committed = false;
         for output in self.space.outputs() {
             let mut map = layer_map_for_output(output);
             if map
                 .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
                 .is_some()
             {
+                layer_committed = true;
                 let zone_before = map.non_exclusive_zone();
                 map.arrange();
                 if map.non_exclusive_zone() != zone_before {
@@ -132,6 +134,9 @@ impl CompositorHandler for Lucompositor {
         }
         if let Some(output) = zone_changed_on {
             self.resize_maximized_windows_for_output(&output);
+        }
+        if layer_committed {
+            self.update_layer_keyboard_focus();
         }
     }
 }

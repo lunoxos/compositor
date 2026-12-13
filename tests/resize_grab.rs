@@ -39,3 +39,20 @@ fn window_stops_being_anchored_after_the_app_commits_its_final_resized_frame() {
     assert_eq!(state, ResizeSurfaceState::Idle);
     assert_eq!(state.commit(), None);
 }
+
+#[test]
+fn a_server_side_titlebar_always_keeps_room_for_its_buttons_and_some_title() {
+    use crate::core::window::decoration::{server_side_min_size, titlebar_height};
+    let buttons = [Rectangle::new((0, 0).into(), (36, 30).into()); 3];
+    let nothing = Size::from((0, 0));
+    assert_eq!(
+        server_side_min_size(nothing, nothing, &buttons),
+        Size::from((36 * 3 + 32, titlebar_height()))
+    );
+    assert_eq!(server_side_min_size(nothing, nothing, &[]).w, 104);
+    assert_eq!(
+        server_side_min_size(Size::from((500, 400)), nothing, &buttons),
+        Size::from((500, 400))
+    );
+    assert_eq!(server_side_min_size(nothing, Size::from((100, 0)), &buttons).w, 100);
+}

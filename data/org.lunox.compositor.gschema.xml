@@ -104,10 +104,11 @@
         <choice value="panic"/>
         <choice value="abort"/>
         <choice value="freeze"/>
+        <choice value="gpu-hang"/>
       </choices>
       <default>'none'</default>
       <summary>Crash Lunox on purpose, for testing safe mode</summary>
-      <description>Setting panic, abort or freeze makes Lunox fail that way at once: an internal error, an instant crash with a core dump, or a hang that the watchdog stops after 10 seconds. The key resets itself to none first, so the next start is normal.</description>
+      <description>Setting panic, abort or freeze makes Lunox fail that way at once: an internal error, an instant crash with a core dump, or a hang that the watchdog stops after 10 seconds. gpu-hang makes every repaint fail, as a stuck GPU would: after 2 seconds Lunox rebuilds its renderer, which ends the pretend hang; twice within 10 seconds makes Lunox exit and be restarted. The key resets itself to none first, so the next start is normal.</description>
     </key>
     <key name="remember-window-positions" type="b">
       <default>true</default>

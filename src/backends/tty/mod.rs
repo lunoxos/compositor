@@ -1,6 +1,12 @@
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
-use std::{cell::RefCell, error::Error, io, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    error::Error,
+    io,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::{
@@ -60,6 +66,15 @@ struct TtyOutput {
     repaint_generation: u64,
     powered_off: bool,
     dmabuf_feedback: Option<OutputDmabufFeedback>,
+    failing_since: Option<Instant>,
+}
+
+impl TtyOutput {
+    fn note_failure(&mut self) -> bool {
+        let now = Instant::now();
+        let since = *self.failing_since.get_or_insert(now);
+        crate::compositor::safe_mode::gpu_stuck(Some(since), now)
+    }
 }
 
 pub(super) struct OutputDmabufFeedback {
@@ -111,9 +126,27 @@ struct TtyRuntime {
     renderer: GlesRenderer,
     session_active: bool,
     gpu_marker: Option<std::path::PathBuf>,
+    last_rebuild: Option<Instant>,
 }
 
 impl TtyRuntime {
+    fn rebuild_renderer(&mut self, state: &mut Lucompositor) -> Result<(), Box<dyn Error>> {
+        let display = self.renderer.egl_context().display().clone();
+        let context = EGLContext::new_with_priority(&display, ContextPriority::RealTime)?;
+        let renderer = unsafe { GlesRenderer::new(context)? };
+        state.renderer_context = Some(smithay::backend::renderer::Renderer::context_id(&renderer));
+        drop(std::mem::replace(&mut self.renderer, renderer));
+        state.forget_renderer_textures();
+        state.debug_gpu_hang = false;
+        for entry in &mut self.outputs {
+            entry.failing_since = None;
+            entry.frame_in_flight = false;
+            entry.dmabuf_feedback = None;
+            entry.drm_output.with_compositor(|compositor| compositor.reset_buffers());
+        }
+        Ok(())
+    }
+
     fn rescan_connectors(&mut self, state: &mut Lucompositor) {
         let events: Vec<DrmScanEvent> = match self
             .scanner
@@ -236,6 +269,7 @@ impl TtyRuntime {
             repaint_generation: 0,
             powered_off: false,
             dmabuf_feedback: None,
+            failing_since: None,
         });
         Ok(())
     }
@@ -330,6 +364,7 @@ pub fn init_tty(
         renderer,
         session_active: true,
         gpu_marker,
+        last_rebuild: None,
     }));
     runtime.borrow_mut().rescan_connectors(state);
     if runtime.borrow().outputs.is_empty() {
@@ -382,6 +417,7 @@ pub fn init_tty(
                             .find(|entry| entry.crtc == crtc || entry.drm_output.crtc() == crtc)
                             .map(|entry| {
                                 entry.frame_in_flight = false;
+                                entry.failing_since = None;
                                 let refresh = output_frame_interval(&entry.output);
                                 match entry.drm_output.frame_submitted() {
                                     Ok(Some(Some(mut feedback))) => feedback.presented(
@@ -596,12 +632,34 @@ fn schedule_render(
     }
 }
 
+fn rebuild_renderer_or_exit(runtime_cell: &Rc<RefCell<TtyRuntime>>, state: &mut Lucompositor) {
+    use crate::compositor::safe_mode::{GPU_STUCK_EXIT_CODE, gpu_rebuild_allowed};
+    let now = Instant::now();
+    let mut runtime = runtime_cell.borrow_mut();
+    let rebuilt = if gpu_rebuild_allowed(runtime.last_rebuild, now) {
+        runtime.rebuild_renderer(state)
+    } else {
+        Err("the GPU stopped drawing again soon after the renderer was rebuilt".into())
+    };
+    match rebuilt {
+        Ok(()) => {
+            runtime.last_rebuild = Some(now);
+            tracing::warn!("the GPU stopped drawing; rebuilt the renderer in place");
+        }
+        Err(error) => {
+            tracing::error!(%error, "the GPU has not drawn a frame; exiting so the session restarts the compositor");
+            std::process::exit(GPU_STUCK_EXIT_CODE);
+        }
+    }
+}
+
 fn render_crtc(
     runtime_cell: &Rc<RefCell<TtyRuntime>>,
     state: &mut Lucompositor,
     crtc: crtc::Handle,
     timer_generation: Option<u64>,
 ) {
+    let mut stuck = false;
     let retry = {
         let mut runtime = runtime_cell.borrow_mut();
         if !runtime.session_active {
@@ -637,6 +695,7 @@ fn render_crtc(
                 return;
             }
             tracing::warn!(output = %entry.output.name(), "no vblank for a second; forcing the next frame");
+            stuck |= entry.note_failure();
             if let Err(error) = entry.drm_output.frame_submitted() {
                 tracing::warn!(?error, output = %entry.output.name(), "failed to recover the stalled frame");
             }
@@ -664,6 +723,7 @@ fn render_crtc(
                 Some(VBLANK_WATCHDOG)
             }
             RepaintOutcome::NoDamage => {
+                entry.failing_since = None;
                 if paced {
                     post_repaint(outcome, || {
                         send_frame_callbacks(state, &entry.output, Some(Duration::from_secs(1)));
@@ -675,11 +735,19 @@ fn render_crtc(
                     .wants_another_frame(&entry.output, std::time::Instant::now())
                     .then(|| output_frame_interval(&entry.output))
             }
-            RepaintOutcome::Failed => Some(output_frame_interval(&entry.output)),
+            RepaintOutcome::Failed => {
+                if state.space.output_geometry(&entry.output).is_some() {
+                    stuck |= entry.note_failure();
+                }
+                Some(output_frame_interval(&entry.output))
+            }
         };
         entry.repaint_generation += 1;
         delay.map(|delay| (delay, entry.repaint_generation))
     };
+    if stuck {
+        rebuild_renderer_or_exit(runtime_cell, state);
+    }
     if let Some((delay, generation)) = retry {
         let handle = state.handle.clone();
         schedule_render(&handle, runtime_cell, crtc, delay, generation);

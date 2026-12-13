@@ -1,8 +1,9 @@
 use smithay::{
     desktop::{LayerSurface as DesktopLayerSurface, PopupKind, layer_map_for_output},
-    reexports::wayland_server::protocol::wl_output::WlOutput,
+    reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+    utils::SERIAL_COUNTER,
     wayland::shell::{
-        wlr_layer::{Layer, LayerSurface, WlrLayerShellHandler, WlrLayerShellState},
+        wlr_layer::{KeyboardInteractivity, Layer, LayerSurface, WlrLayerShellHandler, WlrLayerShellState},
         xdg::PopupSurface,
     },
 };
@@ -84,5 +85,57 @@ impl WlrLayerShellHandler for Lucompositor {
         if let Some(output) = unmapped_from {
             self.resize_maximized_windows_for_output(&output);
         }
+        self.update_layer_keyboard_focus();
     }
 }
+
+pub(crate) fn exclusive_keyboard_layer(layers: &[(Layer, KeyboardInteractivity)]) -> Option<usize> {
+    let wanting = |wanted: Layer| {
+        layers
+            .iter()
+            .position(|(layer, keyboard)| *layer == wanted && *keyboard == KeyboardInteractivity::Exclusive)
+    };
+    wanting(Layer::Overlay).or_else(|| wanting(Layer::Top))
+}
+
+impl Lucompositor {
+    pub(crate) fn exclusive_layer_surface(&self) -> Option<WlSurface> {
+        let mut surfaces = Vec::new();
+        let mut kinds = Vec::new();
+        for output in self.space.outputs() {
+            let map = layer_map_for_output(output);
+            for layer in map.layers() {
+                let state = layer.cached_state();
+                kinds.push((state.layer, state.keyboard_interactivity));
+                surfaces.push(layer.wl_surface().clone());
+            }
+        }
+        exclusive_keyboard_layer(&kinds).map(|index| surfaces.swap_remove(index))
+    }
+
+    pub(crate) fn update_layer_keyboard_focus(&mut self) {
+        if self.is_locked() {
+            return;
+        }
+        let exclusive = self.exclusive_layer_surface();
+        if exclusive == self.layer_keyboard {
+            return;
+        }
+        self.layer_keyboard = exclusive.clone();
+        match exclusive {
+            Some(surface) => {
+                tracing::info!("a layer surface takes the keyboard exclusively");
+                let serial = SERIAL_COUNTER.next_serial();
+                self.dismiss_popup_grab(serial);
+                if let Some(keyboard) = self.seat.get_keyboard() {
+                    keyboard.set_focus(self, Some(surface), serial);
+                }
+            }
+            None => self.focus_topmost_window(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/layer_shell.rs"]
+mod tests;

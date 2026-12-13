@@ -117,14 +117,51 @@ fn a_late_titlebar_picture_is_kept_for_the_focus_state_it_was_painted_for() {
         ..request()
     };
 
-    assert!(frames.needs_render(1, &unfocused));
-    let first = frames.sent(1, unfocused.clone());
-    assert!(!frames.needs_render(1, &unfocused));
-    let second = frames.sent(1, focused.clone());
+    let now = Instant::now();
+    assert!(frames.needs_render(1, &unfocused, now));
+    let first = frames.sent(1, unfocused.clone(), now);
+    assert!(!frames.needs_render(1, &unfocused, now));
+    let second = frames.sent(1, focused.clone(), now);
 
     assert_eq!(frames.answered(first), Some((1, unfocused)));
     assert_eq!(frames.answered(second), Some((1, focused)));
     assert_eq!(frames.answered(second), None);
+}
+
+#[test]
+fn while_a_titlebar_is_being_painted_newer_states_wait_and_only_the_latest_is_painted_next() {
+    let mut frames = GtkFrames::default();
+    let hovered_nothing = FrameRequest {
+        hovered: None,
+        ..request()
+    };
+    let hovered_maximize = FrameRequest {
+        hovered: Some(TitlebarButton::Maximize),
+        ..request()
+    };
+    let now = Instant::now();
+
+    let first = frames.sent(1, request(), now);
+    assert!(!frames.needs_render(1, &hovered_nothing, now));
+    assert!(!frames.needs_render(1, &hovered_maximize, now));
+    assert!(frames.needs_render(2, &hovered_nothing, now));
+
+    frames.answered(first);
+    assert!(frames.needs_render(1, &hovered_maximize, now));
+}
+
+#[test]
+fn a_titlebar_the_painter_never_answers_does_not_block_the_window_for_good() {
+    let mut frames = GtkFrames::default();
+    let hovered = FrameRequest {
+        hovered: Some(TitlebarButton::Minimize),
+        ..request()
+    };
+    let now = Instant::now();
+    frames.sent(1, request(), now);
+    assert!(!frames.needs_render(1, &hovered, now));
+    assert!(frames.needs_render(1, &hovered, now + Duration::from_secs(1)));
+    assert!(!frames.needs_render(1, &request(), now + Duration::from_secs(1)));
 }
 
 #[test]

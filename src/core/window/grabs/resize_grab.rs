@@ -108,11 +108,21 @@ impl PointerGrab<Lucompositor> for ResizeSurfaceGrab {
         let Some(xdg) = self.window.toplevel() else {
             return;
         };
-        let (min_size, max_size) = compositor::with_states(xdg.wl_surface(), |states| {
+        let (mut min_size, max_size) = compositor::with_states(xdg.wl_surface(), |states| {
             let mut guard = states.cached_state.get::<SurfaceCachedState>();
             let data = guard.current();
             (data.min_size, data.max_size)
         });
+        if crate::core::window::decoration::uses_server_side_decorations(&self.window) {
+            let buttons: Vec<Rectangle<i32, Logical>> = data
+                .gtk_frames
+                .buttons_for(xdg.wl_surface())
+                .unwrap_or_default()
+                .iter()
+                .map(|(_, rect)| *rect)
+                .collect();
+            min_size = crate::core::window::decoration::server_side_min_size(min_size, max_size, &buttons);
+        }
 
         self.last_window_size = compute_resized_size(
             self.initial_rect.size,

@@ -39,6 +39,7 @@ pub const CRASH_WINDOW: Duration = Duration::from_secs(60);
 pub const MAX_CRASHES: usize = 3;
 pub const RESTART_DELAY: Duration = Duration::from_secs(1);
 const FLAG_ACTIVE: u32 = 1;
+const PAINT_WAIT: Duration = Duration::from_millis(500);
 const FLAG_MAXIMIZED: u32 = 2;
 const FLAG_TILED: u32 = 4;
 
@@ -106,7 +107,7 @@ pub(crate) struct GtkFrames {
     next_id: u32,
     next_serial: u32,
     images: HashMap<u32, FrameImage>,
-    requested: HashMap<u32, (u32, FrameRequest)>,
+    requested: HashMap<u32, (u32, FrameRequest, Instant)>,
     shadows: HashMap<ShadowRequest, ShadowImage>,
     shadow_requested: HashMap<u32, ShadowRequest>,
     window_shadows: HashMap<u32, WindowShadow>,
@@ -319,23 +320,22 @@ impl GtkFrames {
         self.images.get(id).map(|image| image.buttons.as_slice())
     }
 
-    fn needs_render(&self, id: u32, request: &FrameRequest) -> bool {
+    fn needs_render(&self, id: u32, request: &FrameRequest, now: Instant) -> bool {
         let current = self.images.get(&id).is_some_and(|image| image.request == *request);
-        let in_flight = self
-            .requested
-            .values()
-            .any(|(surface_id, pending)| *surface_id == id && pending == request);
-        !current && !in_flight
+        let mut pending = self.requested.values().filter(|(surface_id, _, _)| *surface_id == id);
+        let already_sent = pending.clone().any(|(_, sent, _)| sent == request);
+        let painting = pending.any(|(_, _, at)| now.saturating_duration_since(*at) < PAINT_WAIT);
+        !current && !already_sent && !painting
     }
 
-    fn sent(&mut self, id: u32, request: FrameRequest) -> u32 {
+    fn sent(&mut self, id: u32, request: FrameRequest, now: Instant) -> u32 {
         self.next_serial = self.next_serial.wrapping_add(1);
-        self.requested.insert(self.next_serial, (id, request));
+        self.requested.insert(self.next_serial, (id, request, now));
         self.next_serial
     }
 
     fn answered(&mut self, serial: u32) -> Option<(u32, FrameRequest)> {
-        self.requested.remove(&serial)
+        self.requested.remove(&serial).map(|(id, request, _)| (id, request))
     }
 
     fn id_for(&mut self, surface: &WlSurface) -> u32 {
@@ -419,7 +419,7 @@ impl GtkFrames {
             if !keep {
                 images.remove(id);
                 window_shadows.remove(id);
-                requested.retain(|_, (surface_id, _)| surface_id != id);
+                requested.retain(|_, (surface_id, _, _)| surface_id != id);
             }
             keep
         });
@@ -668,13 +668,14 @@ impl Lucompositor {
         }
         let id = self.gtk_frames.id_for(surface);
         let frames = &mut self.gtk_frames;
-        if frames.needs_render(id, &request) {
+        let now = Instant::now();
+        if frames.needs_render(id, &request, now) {
             let serial = frames.next_serial.wrapping_add(1);
             let message = encode_render(serial, &request);
             let written = frames.writer.as_mut().map(|writer| writer.write_all(&message));
             match written {
                 Some(Ok(())) => {
-                    frames.sent(id, request);
+                    frames.sent(id, request, now);
                 }
                 Some(Err(error)) => {
                     tracing::warn!(%error, "cannot reach the GTK titlebar painter");
