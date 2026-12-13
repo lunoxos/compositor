@@ -153,6 +153,40 @@ impl TtyRuntime {
         true
     }
 
+    fn set_output_gamma(
+        &mut self,
+        output: &Output,
+        request: &crate::core::color::GammaRequest,
+    ) -> crate::compositor::color::GammaOutcome {
+        use crate::compositor::color::GammaOutcome;
+        let Some(entry) = self.outputs.iter().find(|entry| entry.output == *output) else {
+            return GammaOutcome::Failed;
+        };
+        if !self.session_active {
+            return GammaOutcome::Failed;
+        }
+        let manager = self.output_manager.lock();
+        let device = manager.device();
+        let size = match device.get_crtc(entry.crtc) {
+            Ok(info) => info.gamma_length() as usize,
+            Err(error) => {
+                tracing::debug!(?error, output = %output.name(), "cannot read the monitor's gamma table size");
+                return GammaOutcome::Failed;
+            }
+        };
+        if size < 2 {
+            return GammaOutcome::Unsupported;
+        }
+        let [red, green, blue] = request.ramp(size);
+        match device.set_gamma(entry.crtc, &red, &green, &blue) {
+            Ok(()) => GammaOutcome::Applied,
+            Err(error) => {
+                tracing::debug!(?error, output = %output.name(), "the GPU refused the gamma table");
+                GammaOutcome::Failed
+            }
+        }
+    }
+
     fn set_output_mode(&mut self, output: &Output, mode: WlMode) -> bool {
         let TtyRuntime {
             outputs,
@@ -622,6 +656,7 @@ pub fn init_tty(
                             runtime.rescan_connectors(state);
                         }
                         render_all(&session_runtime, state);
+                        state.reapply_gamma();
                         tracing::info!("TTY session activated");
                     }
                     Err(error) => tracing::error!(?error, "failed to reactivate DRM output"),
@@ -643,6 +678,12 @@ pub fn init_tty(
         power_runtime
             .upgrade()
             .is_some_and(|runtime| runtime.borrow_mut().set_output_power(state, output, on))
+    }));
+    let gamma_runtime = Rc::downgrade(&runtime);
+    state.output_gamma_setter = Some(Box::new(move |output, request| {
+        gamma_runtime.upgrade().map_or(crate::compositor::color::GammaOutcome::Failed, |runtime| {
+            runtime.borrow_mut().set_output_gamma(output, request)
+        })
     }));
     let mode_runtime = Rc::downgrade(&runtime);
     state.output_mode_setter = Some(Box::new(move |_, output, mode| {

@@ -1,4 +1,5 @@
 pub mod autostart;
+pub mod color;
 pub mod logind;
 pub mod safe_mode;
 pub mod socket_handoff;

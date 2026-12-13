@@ -136,6 +136,39 @@
       <summary>Seconds of inactivity before the screens turn off</summary>
       <description>0 never turns the screens off. Apps that keep the screen awake, such as video players, prevent blanking.</description>
     </key>
+    <key name="night-light-enabled" type="b">
+      <default>false</default>
+      <summary>Night light</summary>
+      <description>Tints the screens warmer at night, the same way GNOME's night light does. Needs a GPU that supports gamma tables (not virtual GPUs).</description>
+    </key>
+    <key name="night-light-temperature" type="u">
+      <default>2700</default>
+      <range min="1700" max="6500"/>
+      <summary>Night light colour temperature</summary>
+      <description>Kelvin. Lower is warmer; 6500 is no tint.</description>
+    </key>
+    <key name="night-light-schedule-automatic" type="b">
+      <default>true</default>
+      <summary>Night light from sunset to sunrise</summary>
+      <description>When enabled, night light follows sunset and sunrise at your location, taken from geoclue. Until a location is known, or when disabled, night-light-schedule-from and night-light-schedule-to are used.</description>
+    </key>
+    <key name="night-light-schedule-from" type="d">
+      <default>20.0</default>
+      <range min="0" max="23.99"/>
+      <summary>Night light start time</summary>
+      <description>Hour of the day, for example 20.5 for 20:30. The tint fades in during the hour before.</description>
+    </key>
+    <key name="night-light-schedule-to" type="d">
+      <default>6.0</default>
+      <range min="0" max="23.99"/>
+      <summary>Night light end time</summary>
+      <description>Hour of the day, for example 6.25 for 06:15. The tint fades out during the hour before.</description>
+    </key>
+    <key name="night-light-last-coordinates" type="(dd)">
+      <default>(91.0, 181.0)</default>
+      <summary>Last known location</summary>
+      <description>Latitude and longitude from geoclue, kept so the automatic schedule works before geoclue answers. (91, 181) means unknown. Written by Lunox.</description>
+    </key>
     <key name="workspace-count" type="u">
       <default>1</default>
       <range min="1" max="9"/>

@@ -55,6 +55,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
     core::settings::watch_for_changes(move || settings_ping.ping())?;
     event_loop.handle().insert_source(
+        smithay::reexports::calloop::timer::Timer::from_duration(compositor::color::NIGHT_LIGHT_CHECK_INTERVAL),
+        |_, _, state| {
+            state.update_gamma();
+            smithay::reexports::calloop::timer::TimeoutAction::ToDuration(compositor::color::NIGHT_LIGHT_CHECK_INTERVAL)
+        },
+    )?;
+    event_loop.handle().insert_source(
         smithay::reexports::calloop::timer::Timer::from_duration(wayland::session::IDLE_CHECK_INTERVAL),
         |_, _, state| {
             state.check_idle_blank();
@@ -87,6 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         if owns_session {
             state.start_logind();
+            state.start_color_service();
             state.start_systemd_session();
             if !compositor::systemd::is_service() {
                 state.run_autostart();

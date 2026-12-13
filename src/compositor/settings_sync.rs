@@ -79,6 +79,7 @@ impl Lucompositor {
         self.sync_appearance();
         self.sync_output_scale();
         self.sync_decoration_mode();
+        self.update_gamma();
     }
 
     pub(crate) fn sync_keyboard_settings(&mut self) {

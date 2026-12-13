@@ -37,6 +37,16 @@ pub struct CompositorSettings {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NightLightSettings {
+    pub enabled: bool,
+    pub temperature: u32,
+    pub automatic: bool,
+    pub from: f64,
+    pub to: f64,
+    pub location: Option<(f64, f64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AnimationSettings {
     pub enabled: bool,
     pub dialogs: bool,
@@ -496,6 +506,28 @@ impl CompositorSettings {
     pub fn screen_blank_timeout(&self) -> Option<std::time::Duration> {
         let seconds = self.settings.uint("screen-blank-timeout");
         (seconds > 0).then(|| std::time::Duration::from_secs(u64::from(seconds)))
+    }
+
+    pub fn night_light(&self) -> NightLightSettings {
+        let (latitude, longitude) = self.settings.get::<(f64, f64)>("night-light-last-coordinates");
+        NightLightSettings {
+            enabled: self.settings.boolean("night-light-enabled"),
+            temperature: self.settings.uint("night-light-temperature"),
+            automatic: self.settings.boolean("night-light-schedule-automatic"),
+            from: self.settings.double("night-light-schedule-from"),
+            to: self.settings.double("night-light-schedule-to"),
+            location: ((-90.0..=90.0).contains(&latitude) && (-180.0..=180.0).contains(&longitude))
+                .then_some((latitude, longitude)),
+        }
+    }
+
+    pub fn remember_location(&self, latitude: f64, longitude: f64) {
+        if let Err(error) = self
+            .settings
+            .set("night-light-last-coordinates", (latitude, longitude))
+        {
+            tracing::warn!(%error, "could not save the location for night light");
+        }
     }
 
     pub fn attach_modal_dialogs(&self) -> bool {

@@ -265,6 +265,7 @@ impl Lucompositor {
             }
             instance.manager.done(state.serial);
         }
+        self.outputs_changed_for_color();
     }
 
     fn set_output_power(&mut self, output: &Output, on: bool) -> bool {

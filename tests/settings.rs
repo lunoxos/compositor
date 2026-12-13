@@ -502,3 +502,14 @@ fn a_requested_debug_crash_is_cleared_before_it_happens_so_the_next_start_is_nor
     assert_eq!(settings.settings.string("debug-crash"), "none");
     assert_eq!(settings.take_debug_crash(), None);
 }
+
+#[test]
+fn night_light_has_no_location_until_geoclue_gives_one() {
+    let (settings, _) = memory_settings();
+    let night_light = settings.night_light();
+    assert!(!night_light.enabled);
+    assert_eq!(night_light.temperature, 2700);
+    assert_eq!(night_light.location, None);
+    settings.remember_location(51.5, -0.1);
+    assert_eq!(settings.night_light().location, Some((51.5, -0.1)));
+}
