@@ -18,8 +18,7 @@ LUSHELL_BIN = $(LUSHELL_DIR)/target/release/lushell
 FRAMES_DIR ?= $(LUSHELL_DIR)/frames
 FRAMES_BIN = $(FRAMES_DIR)/target/release/lunox-frames
 SCHEMA_FILES = data/org.lunox.compositor.gschema.xml \
-	data/org.lunox.compositor.keybindings.gschema.xml \
-	$(LUSHELL_DIR)/data/org.lunox.lushell.gschema.xml
+	data/org.lunox.compositor.keybindings.gschema.xml
 
 all: build
 
@@ -31,6 +30,7 @@ build:
 test:
 	$(CARGO) test --locked
 	$(CARGO) test --locked --manifest-path '$(LUSHELL_DIR)/Cargo.toml'
+	$(CARGO) test --manifest-path '$(LUSHELL_DIR)/plugins/Cargo.toml'
 	$(CARGO) test --manifest-path '$(FRAMES_DIR)/Cargo.toml'
 
 install:
