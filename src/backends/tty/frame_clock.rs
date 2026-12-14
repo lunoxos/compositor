@@ -19,6 +19,14 @@ pub fn render_budget(samples: &VecDeque<Duration>, refresh: Duration) -> Duratio
     (slowest * 2 + RENDER_MARGIN).max(MIN_RENDER_BUDGET).min(refresh)
 }
 
+pub fn missed_vblank(expected: Duration, presented_at: Duration, refresh: Duration) -> bool {
+    presented_at > expected + refresh / 2
+}
+
+pub fn frame_timing_enabled(value: Option<&str>) -> bool {
+    value != Some("0")
+}
+
 pub fn render_delay(now: Duration, presented_at: Duration, refresh: Duration, budget: Duration) -> Duration {
     (presented_at + refresh).saturating_sub(budget).saturating_sub(now)
 }

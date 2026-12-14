@@ -71,6 +71,8 @@ struct TtyOutput {
     content_type_sent: Option<u64>,
     render_times: std::collections::VecDeque<Duration>,
     deferred: bool,
+    deferred_target: Option<Duration>,
+    expected_vblank: Option<Duration>,
 }
 
 impl TtyOutput {
@@ -396,6 +398,8 @@ impl TtyRuntime {
             content_type_sent: None,
             render_times: std::collections::VecDeque::new(),
             deferred: false,
+            deferred_target: None,
+            expected_vblank: None,
         });
         Ok(())
     }
@@ -563,6 +567,12 @@ pub fn init_tty(
                                 entry.frame_in_flight = false;
                                 entry.failing_since = None;
                                 let refresh = output_frame_interval(&entry.output);
+                                if let Some(expected) = entry.expected_vblank.take()
+                                    && frame_clock::missed_vblank(expected, presented_at, refresh)
+                                {
+                                    tracing::debug!(output = %entry.output.name(), "a frame missed its vblank; drawing earlier for a while");
+                                    frame_clock::record_render_time(&mut entry.render_times, refresh);
+                                }
                                 match entry.drm_output.frame_submitted() {
                                     Ok(Some(Some(mut feedback))) => feedback.presented(
                                         smithay::utils::Time::<smithay::utils::Monotonic>::from(presented_at),
@@ -585,16 +595,19 @@ pub fn init_tty(
                     if let Some((crtc, output, refresh)) = finished {
                         crate::frames::release_frame_barriers(state, &output, presented_at + refresh);
                         let now = Duration::from(state.monotonic_clock.now());
+                        let frame_timing = frame_clock::frame_timing_enabled(std::env::var("LUNOX_FRAME_TIMING").ok().as_deref());
                         let deferral = drm_runtime
                             .borrow_mut()
                             .outputs
                             .iter_mut()
                             .find(|entry| entry.crtc == crtc)
+                            .filter(|_| frame_timing)
                             .and_then(|entry| {
                                 let budget = frame_clock::render_budget(&entry.render_times, refresh);
                                 let delay = frame_clock::render_delay(now, presented_at, refresh, budget);
                                 (delay >= frame_clock::MIN_DEFERRAL).then(|| {
                                     entry.deferred = true;
+                                    entry.deferred_target = Some(presented_at + refresh);
                                     (delay, entry.repaint_generation)
                                 })
                             });
@@ -877,6 +890,7 @@ fn render_crtc(
             Some(generation) => {
                 entry.deferred = false;
                 if generation != entry.repaint_generation {
+                    entry.deferred_target = None;
                     return;
                 }
             }
@@ -921,8 +935,10 @@ fn render_crtc(
             fallback_color,
             entry.dmabuf_feedback.as_ref(),
         );
+        let deferred_target = entry.deferred_target.take();
         if matches!(outcome, RepaintOutcome::Submitted) {
             frame_clock::record_render_time(&mut entry.render_times, render_started.elapsed());
+            entry.expected_vblank = deferred_target;
         }
         entry.frame_in_flight = queued;
         crate::frames::capture::capture_pending_frames(state, renderer, &entry.output);

@@ -41,3 +41,19 @@ fn only_the_latest_renders_are_remembered() {
     assert_eq!(samples.len(), RENDER_SAMPLES);
     assert_eq!(render_budget(&samples, FRAME), ms(4));
 }
+
+#[test]
+fn a_frame_shown_a_vblank_late_counts_as_missed() {
+    use super::missed_vblank;
+    assert!(!missed_vblank(ms(1000), ms(1000), FRAME));
+    assert!(!missed_vblank(ms(1000), ms(1002), FRAME));
+    assert!(missed_vblank(ms(1000), ms(1000) + FRAME, FRAME));
+}
+
+#[test]
+fn frame_timing_is_on_unless_switched_off() {
+    use super::frame_timing_enabled;
+    assert!(frame_timing_enabled(None));
+    assert!(frame_timing_enabled(Some("1")));
+    assert!(!frame_timing_enabled(Some("0")));
+}
