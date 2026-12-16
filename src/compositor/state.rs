@@ -676,6 +676,25 @@ pub fn client_is_unsandboxed(client: &Client) -> bool {
         .is_none_or(|state| state.security_context.is_none())
 }
 
+pub const SHELL_SANDBOX_ENGINE: &str = "org.lunox.shell";
+
+pub fn shell_grants(sandbox_engine: Option<&str>, instance_id: Option<&str>, grant: &str) -> bool {
+    sandbox_engine == Some(SHELL_SANDBOX_ENGINE)
+        && instance_id.is_some_and(|grants| grants.split(',').any(|given| given == grant))
+}
+
+pub fn client_may(client: &Client, grant: &str) -> bool {
+    client.get_data::<ClientState>().is_none_or(|state| {
+        state.security_context.as_ref().is_none_or(|context| {
+            shell_grants(context.sandbox_engine.as_deref(), context.instance_id.as_deref(), grant)
+        })
+    })
+}
+
+#[cfg(test)]
+#[path = "../../tests/sandbox_grants.rs"]
+mod sandbox_grant_tests;
+
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {

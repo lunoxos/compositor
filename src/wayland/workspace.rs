@@ -279,7 +279,7 @@ where
     }
 
     fn can_view(&self, client: &Client) -> bool {
-        crate::compositor::state::client_is_unsandboxed(client)
+        crate::compositor::state::client_may(client, "workspaces")
     }
 }
 
