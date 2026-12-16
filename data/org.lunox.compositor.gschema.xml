@@ -43,6 +43,11 @@
       <summary>Session startup animation</summary>
       <description>The desktop fades in from black when the session starts.</description>
     </key>
+    <key name="scroll-fade" type="b">
+      <default>true</default>
+      <summary>Fade effect on scrollboxes</summary>
+      <description>Lists in the panel and app menu fade out at the edges where more content can be scrolled into view.</description>
+    </key>
     <key name="window-animations" type="b">
       <default>true</default>
       <summary>Window effects</summary>
