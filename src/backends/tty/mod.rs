@@ -69,6 +69,7 @@ struct TtyOutput {
     failing_since: Option<Instant>,
     content_type: Option<content_type::ContentTypeProperty>,
     content_type_sent: Option<u64>,
+    drawn_fallback_color: Option<[f32; 4]>,
     render_times: std::collections::VecDeque<Duration>,
     deferred: bool,
     deferred_target: Option<Duration>,
@@ -396,6 +397,7 @@ impl TtyRuntime {
             failing_since: None,
             content_type,
             content_type_sent: None,
+            drawn_fallback_color: None,
             render_times: std::collections::VecDeque::new(),
             deferred: false,
             deferred_target: None,
@@ -925,6 +927,10 @@ fn render_crtc(
         }
         if entry.dmabuf_feedback.is_none() && state.dmabuf_global.is_some() {
             entry.dmabuf_feedback = output_dmabuf_feedback(*drm_node, renderer, &mut entry.drm_output);
+        }
+        if entry.drawn_fallback_color != Some(fallback_color) {
+            entry.drm_output.with_compositor(|compositor| compositor.reset_buffers());
+            entry.drawn_fallback_color = Some(fallback_color);
         }
         let render_started = Instant::now();
         let (outcome, queued) = render_output_frame(
