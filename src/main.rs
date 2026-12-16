@@ -95,6 +95,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         if owns_session {
             state.start_logind();
+            state.start_auto_rotation();
             state.start_color_service();
             state.start_systemd_session();
             if !compositor::systemd::is_service() {

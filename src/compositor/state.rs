@@ -219,6 +219,8 @@ pub struct Lucompositor {
     pub applied_output_scale: OutputScaleSettings,
     pub applied_appearance: AppearanceSettings,
     pub applied_disable_server_side_decorations: bool,
+    pub(crate) applied_primary_monitor: String,
+    pub(crate) device_orientation: Option<smithay::utils::Transform>,
 }
 
 impl Lucompositor {
@@ -521,6 +523,8 @@ impl Lucompositor {
             applied_output_scale: output_scale_settings,
             applied_disable_server_side_decorations: disable_server_side_decorations,
             applied_appearance: appearance_settings,
+            applied_primary_monitor: String::new(),
+            device_orientation: None,
         })
     }
 

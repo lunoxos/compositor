@@ -602,6 +602,14 @@ impl CompositorSettings {
     pub fn fallback_color(&self) -> [f32; 4] {
         self.fallback_color
     }
+
+    pub fn primary_monitor(&self) -> String {
+        self.settings.string("primary-monitor").to_string()
+    }
+
+    pub fn orientation_lock(&self) -> bool {
+        self.settings.boolean("orientation-lock")
+    }
 }
 
 pub fn watch_for_changes(notify: impl Fn() + Send + Sync + 'static) -> io::Result<()> {

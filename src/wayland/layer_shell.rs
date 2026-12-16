@@ -28,12 +28,16 @@ impl WlrLayerShellHandler for Lucompositor {
                 .outputs()
                 .find(|candidate| candidate.owns(&requested_output))
                 .cloned(),
-            None => self
-                .seat
-                .get_pointer()
-                .map(|pointer| pointer.current_location())
-                .and_then(|location| self.space.output_under(location).next().cloned())
-                .or_else(|| self.space.outputs().next().cloned()),
+            None => {
+                crate::compositor::rotation::mark_auto_placed(surface.wl_surface());
+                self.primary_output().or_else(|| {
+                    self.seat
+                        .get_pointer()
+                        .map(|pointer| pointer.current_location())
+                        .and_then(|location| self.space.output_under(location).next().cloned())
+                        .or_else(|| self.space.outputs().next().cloned())
+                })
+            }
         };
 
         let Some(output) = output else {

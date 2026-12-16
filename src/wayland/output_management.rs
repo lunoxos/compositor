@@ -301,7 +301,7 @@ impl Lucompositor {
         changed
     }
 
-    fn apply_output_plan(&mut self, plan: Vec<(Output, PlannedOutput)>) -> bool {
+    pub(crate) fn apply_output_plan(&mut self, plan: Vec<(Output, PlannedOutput)>) -> bool {
         let mut applied = true;
         let mut positions = Vec::new();
         for (output, planned) in &plan {

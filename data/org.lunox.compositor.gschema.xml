@@ -257,6 +257,16 @@
       <summary>Fractional scaling mode</summary>
       <description>How non-fractional content is scaled: scale content down or scale content up.</description>
     </key>
+    <key name="primary-monitor" type="s">
+      <default>''</default>
+      <summary>Primary monitor</summary>
+      <description>Monitor that gets panels and other layer surfaces that do not ask for a monitor, written as in ~/.config/lunox/monitors ("make / model / serial"). Empty uses the monitor under the pointer.</description>
+    </key>
+    <key name="orientation-lock" type="b">
+      <default>false</default>
+      <summary>Disable automatic screen rotation</summary>
+      <description>When false, the built-in screen follows the accelerometer reported by iio-sensor-proxy.</description>
+    </key>
     <key name="disable-server-side-decorations" type="b">
       <default>false</default>
       <summary>Disable server-side decorations</summary>

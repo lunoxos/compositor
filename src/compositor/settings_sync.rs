@@ -80,6 +80,8 @@ impl Lucompositor {
         self.sync_output_scale();
         self.sync_decoration_mode();
         self.update_gamma();
+        self.sync_primary_monitor();
+        self.sync_auto_rotation();
     }
 
     pub(crate) fn sync_keyboard_settings(&mut self) {
