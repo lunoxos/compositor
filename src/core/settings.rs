@@ -769,10 +769,8 @@ fn is_valid_custom_id(id: &str) -> bool {
 fn resolve_effective_scale(enable_fractional_scaling: bool, requested_scale: f64) -> f64 {
     if enable_fractional_scaling {
         requested_scale
-    } else if requested_scale >= 1.0 && (requested_scale - requested_scale.round()).abs() < 1e-6 {
-        requested_scale.round()
     } else {
-        1.0
+        requested_scale.round().max(1.0)
     }
 }
 

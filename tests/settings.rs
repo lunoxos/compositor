@@ -294,7 +294,8 @@ fn turning_off_fractional_scaling_rounds_to_a_safe_whole_scale() {
     assert_eq!(resolve_effective_scale(true, 0.75), 0.75);
     assert_eq!(resolve_effective_scale(false, 0.75), 1.0);
     assert_eq!(resolve_effective_scale(false, 1.25), 1.0);
-    assert_eq!(resolve_effective_scale(false, 1.5), 1.0);
+    assert_eq!(resolve_effective_scale(false, 1.5), 2.0);
+    assert_eq!(resolve_effective_scale(false, 1.75), 2.0);
     assert_eq!(resolve_effective_scale(false, 2.0), 2.0);
 
     let (settings, _) = memory_settings();

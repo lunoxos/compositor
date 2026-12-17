@@ -204,7 +204,7 @@ impl Lucompositor {
             tracing::warn!(
                 requested = desired.requested_scale,
                 fallback = desired.effective_scale,
-                "fractional scaling disabled with non-integer output-scale; falling back to default scale"
+                "fractional scaling disabled with non-integer output-scale; using the nearest whole scale"
             );
         }
         if desired.enable_fractional_scaling
