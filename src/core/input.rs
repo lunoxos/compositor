@@ -179,6 +179,7 @@ impl Lucompositor {
                         FilterResult::Forward
                     },
                 );
+                self.sync_active_layout();
             }
             InputEvent::PointerMotion { event, .. } => {
                 let Some(pointer) = self.seat.get_pointer() else {

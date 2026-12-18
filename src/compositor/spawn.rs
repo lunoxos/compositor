@@ -94,6 +94,7 @@ pub(crate) const ACTIVATION_ENVIRONMENT: &[&str] = &[
     "XDG_CURRENT_DESKTOP",
     "XDG_SESSION_TYPE",
     "XDG_SESSION_DESKTOP",
+    "XDG_MENU_PREFIX",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

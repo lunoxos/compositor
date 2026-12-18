@@ -107,6 +107,12 @@ impl<D: ForeignToplevelManagementHandler> Dispatch2<ZwlrForeignToplevelHandleV1,
             zwlr_foreign_toplevel_handle_v1::Request::Close => {
                 state.close_toplevel(&surface);
             }
+            zwlr_foreign_toplevel_handle_v1::Request::SetMaximized => {
+                state.maximize_toplevel(&surface);
+            }
+            zwlr_foreign_toplevel_handle_v1::Request::UnsetMaximized => {
+                state.unmaximize_toplevel(&surface);
+            }
             zwlr_foreign_toplevel_handle_v1::Request::SetRectangle {
                 surface: panel,
                 x,

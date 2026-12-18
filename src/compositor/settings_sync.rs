@@ -1,7 +1,7 @@
 use smithay::{
     backend::session::Session,
     desktop::layer_map_for_output,
-    input::keyboard::XkbConfig,
+    input::keyboard::{Layout, XkbConfig},
     reexports::input::{AccelProfile, Device as LibinputDevice},
 };
 
@@ -115,7 +115,33 @@ impl Lucompositor {
         if repeat_changed {
             keyboard.change_repeat_info(desired.repeat_rate, desired.repeat_delay);
         }
+        if xkb_changed || desired.current != self.applied_keyboard.current {
+            let wanted = desired.current;
+            keyboard.with_xkb_state(self, |mut context| {
+                let layouts = context.xkb().lock().map(|xkb| xkb.layouts().count()).unwrap_or(0);
+                if (wanted as usize) < layouts {
+                    context.set_layout(Layout(wanted));
+                }
+            });
+        }
         self.applied_keyboard = desired;
+        self.sync_active_layout();
+    }
+
+    pub(crate) fn sync_active_layout(&mut self) {
+        if self.virtual_keymap_active {
+            return;
+        }
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        let active = keyboard.with_xkb_state(self, |context| {
+            context.xkb().lock().map(|xkb| xkb.active_layout().0).unwrap_or(0)
+        });
+        if active != self.applied_keyboard.current {
+            self.applied_keyboard.current = active;
+            self.settings.remember_layout(active);
+        }
     }
 
     pub fn quit_session(&mut self) {
@@ -130,6 +156,7 @@ impl Lucompositor {
                 context.cycle_next_layout();
             });
         }
+        self.sync_active_layout();
     }
 
     pub(crate) fn switch_vt(&mut self, vt: i32) {

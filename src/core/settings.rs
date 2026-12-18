@@ -130,6 +130,7 @@ pub struct KeyboardSettings {
     pub options: Option<String>,
     pub repeat_delay: i32,
     pub repeat_rate: i32,
+    pub current: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -561,6 +562,13 @@ impl CompositorSettings {
             options: (!options.is_empty()).then(|| options.to_string()),
             repeat_delay: self.settings.uint("keyboard-repeat-delay").clamp(100, 2000) as i32,
             repeat_rate: self.settings.uint("keyboard-repeat-rate").clamp(1, 100) as i32,
+            current: self.settings.uint("xkb-current-layout"),
+        }
+    }
+
+    pub fn remember_layout(&self, index: u32) {
+        if let Err(error) = self.settings.set_uint("xkb-current-layout", index) {
+            tracing::warn!(%error, "could not save the active keyboard layout");
         }
     }
 

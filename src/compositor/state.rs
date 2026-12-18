@@ -339,6 +339,9 @@ impl Lucompositor {
         let pointer_settings = settings.pointer();
         let output_scale_settings = settings.output_scale_settings();
         let keyboard_settings = settings.keyboard();
+        if keyboard_settings.current != 0 {
+            settings.remember_layout(0);
+        }
         let appearance_settings = settings.appearance();
         let disable_server_side_decorations = settings.disable_server_side_decorations();
         let cursor_manager =
@@ -513,7 +516,7 @@ impl Lucompositor {
             window_mru: Vec::new(),
             switcher: SwitcherState::default(),
             session: None,
-            applied_keyboard: keyboard_settings,
+            applied_keyboard: KeyboardSettings { current: 0, ..keyboard_settings },
             active_workspace: 0,
             window_workspaces: HashMap::new(),
             hidden_workspace_windows: HashMap::new(),

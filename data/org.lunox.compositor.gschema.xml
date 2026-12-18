@@ -190,6 +190,11 @@
       <summary>Keyboard layout variants</summary>
       <description>Comma-separated XKB variants matching xkb-layout.</description>
     </key>
+    <key name="xkb-current-layout" type="u">
+      <default>0</default>
+      <summary>Active keyboard layout</summary>
+      <description>Index into xkb-layout of the layout in use. The compositor updates it when the layout changes and switches layout when it is set. It goes back to 0 at login.</description>
+    </key>
     <key name="xkb-options" type="s">
       <default>''</default>
       <summary>XKB keyboard options</summary>

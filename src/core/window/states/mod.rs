@@ -56,6 +56,7 @@ impl Lucompositor {
             .or_insert_with(|| {
                 tile_restore.unwrap_or_else(|| Rectangle::new(location, window.geometry().size))
             });
+        self.foreign_toplevel_state.set_maximized(wl_surface, true);
 
         let content_size = window_content_size(&window, output_geometry.size);
         let inset = window_inset(&window);
@@ -81,6 +82,7 @@ impl Lucompositor {
         pointer_location: Option<Point<f64, Logical>>,
     ) -> Option<Point<i32, Logical>> {
         let restore_geometry = self.maximized_windows.remove(wl_surface);
+        self.foreign_toplevel_state.set_maximized(wl_surface, false);
         let window = self.window_for_surface(wl_surface)?;
         self.begin_resize_animation(&window, pointer_location.is_some());
         apply_window_state(
@@ -163,6 +165,7 @@ impl Lucompositor {
             .map(|tiled| tiled.restore_geometry)
             .or_else(|| self.maximized_windows.remove(wl_surface))
             .unwrap_or_else(|| Rectangle::new(location, window.geometry().size));
+        self.foreign_toplevel_state.set_maximized(wl_surface, false);
 
         let tile_rect = tile_geometry(usable_geometry, side);
         self.tiled_windows.insert(

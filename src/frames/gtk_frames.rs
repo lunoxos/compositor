@@ -751,6 +751,12 @@ impl Lucompositor {
             return;
         };
         let local = at - geometry.loc.to_f64();
+        let (menu_x, menu_y) = match self.space.element_location(window) {
+            Some(location) if crate::core::window::window_inset(window).y > 0 => {
+                (local.x.round() as i32, location.y - geometry.loc.y)
+            }
+            _ => (local.x.round() as i32 + MENU_POINTER_GAP, local.y.round() as i32 + MENU_POINTER_GAP),
+        };
         let maximized = self.maximized_windows.contains_key(&surface);
         let above = crate::core::window::is_always_on_top(&surface);
         let monitor = output.physical_properties().model;
@@ -758,8 +764,8 @@ impl Lucompositor {
         let serial = frames.next_serial.wrapping_add(1);
         let message = encode_menu(
             serial,
-            local.x.round() as i32 + MENU_POINTER_GAP,
-            local.y.round() as i32 + MENU_POINTER_GAP,
+            menu_x,
+            menu_y,
             maximized,
             above,
             &monitor,

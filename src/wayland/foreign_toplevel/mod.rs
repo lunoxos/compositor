@@ -45,6 +45,8 @@ pub trait ForeignToplevelManagementHandler: 'static {
     fn minimize_toplevel(&mut self, surface: &WlSurface);
     fn restore_toplevel(&mut self, surface: &WlSurface);
     fn close_toplevel(&mut self, surface: &WlSurface);
+    fn maximize_toplevel(&mut self, surface: &WlSurface);
+    fn unmaximize_toplevel(&mut self, surface: &WlSurface);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -56,6 +58,7 @@ struct ForeignToplevelInner {
     title: String,
     app_id: String,
     minimized: bool,
+    maximized: bool,
     activated: bool,
     closed: bool,
     instances: Vec<Weak<ZwlrForeignToplevelHandleV1>>,
@@ -74,6 +77,7 @@ impl ForeignToplevelHandle {
                 title,
                 app_id,
                 minimized: false,
+                maximized: false,
                 activated: false,
                 closed: false,
                 instances: Vec::new(),
@@ -109,7 +113,7 @@ impl ForeignToplevelHandle {
         };
         resource.title(inner.title.clone());
         resource.app_id(inner.app_id.clone());
-        resource.state(encode_states(inner.minimized, inner.activated));
+        resource.state(encode_states(inner.minimized, inner.maximized, inner.activated));
         if resource.version() >= 3 {
             resource.parent(None);
         }
@@ -152,37 +156,31 @@ impl ForeignToplevelHandle {
         }
     }
 
-    fn set_minimized(&self, minimized: bool) {
+    fn update_state(&self, change: impl FnOnce(&mut ForeignToplevelInner) -> bool) {
         let Some(mut inner) = self.lock_inner() else {
             return;
         };
-        if inner.closed || inner.minimized == minimized {
+        if inner.closed || !change(&mut inner) {
             return;
         }
-        inner.minimized = minimized;
-        let activated = inner.activated;
+        let states = encode_states(inner.minimized, inner.maximized, inner.activated);
         drop(inner);
-        self.send_state(minimized, activated);
+        for resource in self.resources() {
+            resource.state(states.clone());
+            resource.done();
+        }
+    }
+
+    fn set_minimized(&self, minimized: bool) {
+        self.update_state(|inner| std::mem::replace(&mut inner.minimized, minimized) != minimized);
+    }
+
+    fn set_maximized(&self, maximized: bool) {
+        self.update_state(|inner| std::mem::replace(&mut inner.maximized, maximized) != maximized);
     }
 
     fn set_activated(&self, activated: bool) {
-        let Some(mut inner) = self.lock_inner() else {
-            return;
-        };
-        if inner.closed || inner.activated == activated {
-            return;
-        }
-        inner.activated = activated;
-        let minimized = inner.minimized;
-        drop(inner);
-        self.send_state(minimized, activated);
-    }
-
-    fn send_state(&self, minimized: bool, activated: bool) {
-        for resource in self.resources() {
-            resource.state(encode_states(minimized, activated));
-            resource.done();
-        }
+        self.update_state(|inner| std::mem::replace(&mut inner.activated, activated) != activated);
     }
 
     fn send_closed(&self) {
@@ -200,9 +198,9 @@ impl ForeignToplevelHandle {
     }
 }
 
-fn encode_states(minimized: bool, activated: bool) -> Vec<u8> {
-    let mut states = Vec::with_capacity(8);
-    for state in [minimized.then_some(1_u32), activated.then_some(2_u32)]
+fn encode_states(minimized: bool, maximized: bool, activated: bool) -> Vec<u8> {
+    let mut states = Vec::with_capacity(12);
+    for state in [maximized.then_some(0_u32), minimized.then_some(1_u32), activated.then_some(2_u32)]
         .into_iter()
         .flatten()
     {
@@ -313,6 +311,12 @@ impl ForeignToplevelManagementState {
             handle.set_activated(activated);
         }
     }
+
+    pub fn set_maximized(&mut self, surface: &WlSurface, maximized: bool) {
+        if let Some(handle) = self.toplevels.get(surface) {
+            handle.set_maximized(maximized);
+        }
+    }
 }
 
 impl ForeignToplevelManagementHandler for Lucompositor {
@@ -334,6 +338,19 @@ impl ForeignToplevelManagementHandler for Lucompositor {
 
     fn close_toplevel(&mut self, surface: &WlSurface) {
         self.close_window(surface);
+    }
+
+    fn maximize_toplevel(&mut self, surface: &WlSurface) {
+        if self.minimized_windows.contains_key(surface) {
+            self.restore_window(surface);
+        }
+        self.maximize_window(surface);
+    }
+
+    fn unmaximize_toplevel(&mut self, surface: &WlSurface) {
+        if self.maximized_windows.contains_key(surface) {
+            self.restore_maximized_window(surface, None);
+        }
     }
 }
 
